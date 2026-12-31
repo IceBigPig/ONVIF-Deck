@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -53,6 +54,38 @@ def safe_display_uri(uri: str) -> str:
 def _should_fallback_to_udp(stderr_text: str) -> bool:
     lowered = stderr_text.lower()
     return "461" in lowered or "unsupported transport" in lowered
+
+
+_USERINFO_RE = re.compile(r"(?i)\b(rtsps?|https?)://([^/\s@]+)@")
+
+
+def _redact_userinfo(text: str) -> str:
+    """Mask credentials in any URL embedded in free-form FFmpeg output."""
+
+    def _mask(match: re.Match[str]) -> str:
+        user = match.group(2).split(":", 1)[0]
+        return f"{match.group(1)}://{user}:***@"
+
+    return _USERINFO_RE.sub(_mask, text)
+
+
+_FFMPEG_ERROR_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("401", "unauthorized", "authorization failed"), "RTSP 认证失败，请检查账号密码"),
+    (("403", "forbidden"), "设备拒绝访问该码流（权限不足）"),
+    (("404", "not found"), "码流路径不存在"),
+    (("connection refused",), "连接被拒绝，RTSP 端口可能未开放"),
+    (("timed out", "timeout"), "连接超时，请检查网络连通性"),
+    (("no route to host", "network is unreachable"), "网络不可达"),
+    (("453", "not enough bandwidth"), "设备带宽或连接数已满"),
+)
+
+
+def _humanize_ffmpeg_error(stderr_text: str) -> str:
+    lowered = stderr_text.lower()
+    for keywords, hint in _FFMPEG_ERROR_HINTS:
+        if any(keyword in lowered for keyword in keywords):
+            return hint
+    return ""
 
 
 class PreviewThread(QThread):
@@ -167,6 +200,10 @@ class PreviewThread(QThread):
             lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
             message = lines[-1] if lines else "设备未返回视频帧"
             message = message.replace(self.uri, safe_display_uri(self.uri))
+            message = _redact_userinfo(message)
+            hint = _humanize_ffmpeg_error(stderr_text)
+            if hint:
+                message = f"{hint}（{message}）"
             self.preview_error.emit(f"RTSP 连接失败：{message}")
         elif returncode not in (0, None):
             self.preview_error.emit("视频流已中断")

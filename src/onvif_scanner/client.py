@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 import requests
 from requests.auth import HTTPBasicAuth, HTTPDigestAuth
 
+from . import __version__
 from .classifier import classify_streams
 from .models import (
     DeviceDetails,
@@ -182,7 +183,7 @@ class OnvifClient:
         headers = {
             "Content-Type": f'application/soap+xml; charset=utf-8; action="{action}"',
             "SOAPAction": f'"{action}"',
-            "User-Agent": "ONVIF-Deck/1.2.0",
+            "User-Agent": f"ONVIF-Deck/{__version__}",
         }
         try:
             auth_handler = self._build_http_auth() if authenticated else None

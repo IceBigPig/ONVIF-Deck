@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import time
+from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -458,6 +461,7 @@ class DeviceList(QListWidget):
     add_requested = Signal(str)
     copy_requested = Signal(str)
     read_requested = Signal(str)
+    remove_requested = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -496,6 +500,22 @@ class DeviceList(QListWidget):
         item = self.items.get(key)
         if item:
             self.setCurrentItem(item)
+
+    def remove_device(self, key: str) -> None:
+        item = self.items.pop(key, None)
+        card = self.cards.pop(key, None)
+        if item is None:
+            return
+        row = self.row(item)
+        self.blockSignals(True)
+        self.takeItem(row)
+        self.blockSignals(False)
+        if card is not None:
+            card.deleteLater()
+        if self.count():
+            self.setCurrentRow(min(row, self.count() - 1))
+        else:
+            self._selection_changed()
 
     def selected_key(self) -> str:
         item = self.currentItem()
@@ -560,13 +580,23 @@ class DeviceList(QListWidget):
         add_action = QAction("加入预览", menu)
         read_action = QAction("重新读取", menu)
         copy_action = QAction("复制设备信息", menu)
+        copy_ip_action = QAction("复制 IP 地址", menu)
+        remove_action = QAction("从列表移除", menu)
         add_action.triggered.connect(lambda: self.add_requested.emit(key))
         read_action.triggered.connect(lambda: self.read_requested.emit(key))
         copy_action.triggered.connect(lambda: self.copy_requested.emit(key))
+        card = self.cards.get(key)
+        host = card.device.host if card else ""
+        copy_ip_action.setEnabled(bool(host))
+        copy_ip_action.triggered.connect(lambda: copy_text(host))
+        remove_action.triggered.connect(lambda: self.remove_requested.emit(key))
         menu.addAction(add_action)
         menu.addAction(read_action)
         menu.addSeparator()
         menu.addAction(copy_action)
+        menu.addAction(copy_ip_action)
+        menu.addSeparator()
+        menu.addAction(remove_action)
         menu.exec(self.viewport().mapToGlobal(position))
 
 
@@ -918,6 +948,19 @@ class DeviceInspector(QFrame):
         self.scroll.setVisible(True)
         self._set_actions_enabled(True)
 
+    def clear_device(self) -> None:
+        """Return to the empty state (e.g. after the shown device is removed)."""
+        self.device_key = ""
+        self.details = None
+        self.title_label.setText("选择一台设备")
+        self.subtitle_label.setText("从左侧设备列表查看完整 ONVIF 与码流信息")
+        self.protocol_badge.hide()
+        self.channel_badge.hide()
+        self._populate_streams([])
+        self.scroll.setVisible(False)
+        self.empty_state.setVisible(True)
+        self._set_actions_enabled(False)
+
     def _populate_streams(self, streams: list[StreamProfile]) -> None:
         self.uri_fields.clear()
         while self.stream_layout.count() > 1:
@@ -1221,6 +1264,23 @@ class CredentialTargetList(QListWidget):
             custom=has_custom,
         )
 
+    def remove_device(self, key: str) -> None:
+        if key == DEFAULT_PROFILE:
+            return
+        item = self.items.pop(key, None)
+        row = self.rows.pop(key, None)
+        if item is None:
+            return
+        was_selected = self.currentItem() is item
+        self.blockSignals(True)
+        self.takeItem(self.row(item))
+        self.blockSignals(False)
+        if row is not None:
+            row.deleteLater()
+        if was_selected:
+            self.select_target(DEFAULT_PROFILE)
+            self._on_selection_changed()
+
     def set_device_custom(self, key: str, has_custom: bool) -> None:
         row = self.rows.get(key)
         if row:
@@ -1480,6 +1540,7 @@ class VideoTile(QFrame):
         self._latest_image: QImage | None = None
         self._demo_mode = False
         self._paused = False
+        self._user_paused = False
         self._failed = False
         self._compact = False
         self._max_width = 768
@@ -1661,6 +1722,7 @@ class VideoTile(QFrame):
         self.password = password
         self._demo_mode = False
         self._paused = False
+        self._user_paused = False
         self._failed = False
         self._reconnect_attempts = 0
         self.pause_button.setIcon(make_vector_icon("pause", "#e2e8f0", 14))
@@ -1692,6 +1754,7 @@ class VideoTile(QFrame):
         self.password = "demo-password"
         self._demo_mode = True
         self._paused = False
+        self._user_paused = False
         self._failed = False
         self._latest_image = image
         self.title_label.setText(details.discovery.display_name)
@@ -1850,9 +1913,13 @@ class VideoTile(QFrame):
         if self._paused:
             self.resume()
         else:
-            self.pause()
+            self.pause(user=True)
 
-    def pause(self) -> None:
+    def pause(self, *, user: bool = True) -> None:
+        """Pause decoding. ``user=False`` marks an automatic pause (hidden tile)
+        that layout changes may undo; a user pause is always preserved."""
+        if user:
+            self._user_paused = True
         self._paused = True
         self.stop()
         self.pause_button.setIcon(make_vector_icon("play", "#e2e8f0", 14))
@@ -1863,6 +1930,7 @@ class VideoTile(QFrame):
 
     def resume(self) -> None:
         self._paused = False
+        self._user_paused = False
         self.pause_button.setIcon(make_vector_icon("pause", "#e2e8f0", 14))
         if self.details:
             if self._demo_mode:
@@ -1876,6 +1944,7 @@ class VideoTile(QFrame):
         if not self.details or self._demo_mode:
             return
         self._paused = False
+        self._user_paused = False
         self.pause_button.setIcon(make_vector_icon("pause", "#e2e8f0", 14))
         self._reconnect_attempts = 0
         self.start()
@@ -1895,6 +1964,7 @@ class VideoTile(QFrame):
         self._latest_image = None
         self._demo_mode = False
         self._paused = False
+        self._user_paused = False
         self._failed = False
         self._reconnect_attempts = 0
         self.pause_button.setIcon(make_vector_icon("pause", "#e2e8f0", 14))
@@ -1932,14 +2002,21 @@ class VideoTile(QFrame):
     def save_snapshot(self) -> None:
         if self._latest_image is None:
             return
-        default_name = (
-            f"snapshot-{self.details.discovery.host if self.details else 'camera'}.jpg"
-        )
+        image = self._latest_image.copy()  # freeze the frame at click time
+        host = self.details.discovery.host if self.details else "camera"
+        safe_host = "".join(ch if ch.isalnum() or ch in "-_." else "-" for ch in host)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        settings = QSettings()
+        last_dir = str(settings.value("preview/snapshot_dir", "") or "")
+        if not last_dir or not Path(last_dir).is_dir():
+            last_dir = str(Path.home())
+        default_path = str(Path(last_dir) / f"snapshot-{safe_host}-{stamp}.jpg")
         path, _ = QFileDialog.getSaveFileName(
-            self, "保存当前画面", default_name, "JPEG 图片 (*.jpg);;PNG 图片 (*.png)"
+            self, "保存当前画面", default_path, "JPEG 图片 (*.jpg);;PNG 图片 (*.png)"
         )
         if path:
-            if self._latest_image.save(path):
+            settings.setValue("preview/snapshot_dir", str(Path(path).parent))
+            if image.save(path):
                 self.state_label.setText("截图已保存")
                 self.feedback.emit(f"截图已保存：{path}", "success")
             else:
@@ -2019,6 +2096,11 @@ class VideoTile(QFrame):
         self.stall_timer.stop()
         self._worker = None
         self.log_message.emit(message, "ERR")
+        if "认证失败" in message:
+            # Retrying a wrong password can trigger the camera's account lockout.
+            self._reconnect_attempts = len(_RECONNECT_BACKOFF_SECONDS)
+            self._schedule_reconnect(f"{message}\n请在「凭据管理」中更新账号后重试")
+            return
         self._schedule_reconnect(message)
 
     def _on_finished(self, worker: PreviewThread) -> None:
@@ -2074,7 +2156,8 @@ class VideoTile(QFrame):
         menu.addAction(remove_action)
         menu.exec(self.mapToGlobal(position))
 
-    def shutdown(self) -> None:
+    def begin_shutdown(self) -> list[PreviewThread]:
+        """Signal every decoder of this tile to stop without blocking."""
         self.timeout_timer.stop()
         self.stall_timer.stop()
         self.reconnect_timer.stop()
@@ -2082,10 +2165,11 @@ class VideoTile(QFrame):
         self._worker = None
         for worker in workers:
             worker.stop()
-        for worker in workers:
-            if worker.isRunning():
-                worker.wait(3500)
         self._workers.clear()
+        return workers
+
+    def shutdown(self) -> None:
+        _wait_for_workers(self.begin_shutdown(), 3.5)
 
     def dragEnterEvent(self, event: object) -> None:
         mime = event.mimeData()
@@ -2128,7 +2212,7 @@ class VideoTile(QFrame):
             "username": self.username,
             "password": self.password,
             "token": stream.token if stream else "",
-            "paused": self._paused,
+            "paused": self._user_paused,
             "demo_mode": self._demo_mode,
             "latest_image": self._latest_image,
             "state_text": self.state_label.text(),
@@ -2161,7 +2245,17 @@ class VideoTile(QFrame):
             preferred_token=token,
         )
         if snapshot.get("paused"):
-            self.pause()
+            self.pause(user=True)
+
+
+def _wait_for_workers(workers: list[PreviewThread], timeout: float) -> None:
+    deadline = time.monotonic() + max(0.0, timeout)
+    for worker in workers:
+        remaining_ms = int((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            break
+        if worker.isRunning():
+            worker.wait(remaining_ms)
 
 
 class VideoWall(QFrame):
@@ -2226,12 +2320,13 @@ class VideoWall(QFrame):
                 changed = tile.select_role("主码流" if count == 1 else "子码流")
                 if tile.details and not tile._demo_mode:
                     if tile._paused:
-                        tile.resume()
+                        if not tile._user_paused:
+                            tile.resume()
                     elif not changed and tile._worker is None and not tile._failed:
                         tile.start()
             else:
-                if tile.details and not tile._demo_mode:
-                    tile.pause()
+                if tile.details and not tile._demo_mode and not tile._paused:
+                    tile.pause(user=False)
         for r in range(rows):
             self.grid.setRowStretch(r, 1)
         for c in range(columns):
@@ -2325,8 +2420,13 @@ class VideoWall(QFrame):
         self._clear_grid_stretches()
         for candidate in self.tiles:
             candidate.setVisible(candidate is tile)
-            if candidate is not tile and candidate.details and not candidate._demo_mode:
-                candidate.pause()
+            if (
+                candidate is not tile
+                and candidate.details
+                and not candidate._demo_mode
+                and not candidate._paused
+            ):
+                candidate.pause(user=False)
         tile.setVisible(True)
         tile.set_compact(False)
         tile.set_decode_budget(1280, 25.0)
@@ -2352,9 +2452,49 @@ class VideoWall(QFrame):
             tile.clear()
         self._emit_status()
 
-    def shutdown(self) -> None:
+    def assigned_count(self) -> int:
+        return sum(1 for tile in self.tiles if tile.details is not None)
+
+    def clear_device(self, key: str) -> int:
+        """Release every tile showing ``key``; returns how many were cleared."""
+        cleared = 0
         for tile in self.tiles:
-            tile.shutdown()
+            if tile.details is not None and tile.device_key == key:
+                if self.focused_tile is tile:
+                    self.focused_tile = None
+                    self.set_mode(self.mode)
+                tile.clear()
+                cleared += 1
+        if cleared:
+            self._emit_status()
+        return cleared
+
+    def saved_layout(self) -> list[dict[str, object]]:
+        """Serializable tile assignments (live streams only, no demo frames)."""
+        layout: list[dict[str, object]] = []
+        for tile in self.tiles:
+            if tile.details is None or tile._demo_mode or not tile.device_key:
+                continue
+            stream = tile.current_stream()
+            layout.append(
+                {
+                    "index": tile.index,
+                    "key": tile.device_key,
+                    "token": stream.token if stream else "",
+                }
+            )
+        return layout
+
+    def shutdown(self, timeout: float = 4.0) -> None:
+        """Stop all decoders in parallel, then wait under one shared deadline.
+
+        Stopping tile-by-tile used to wait up to 3.5 s per tile, so closing a
+        busy nine-way wall could hang for half a minute.
+        """
+        workers: list[PreviewThread] = []
+        for tile in self.tiles:
+            workers.extend(tile.begin_shutdown())
+        _wait_for_workers(workers, timeout)
 
     def _remove_tile(self, tile: VideoTile) -> None:
         tile.clear()

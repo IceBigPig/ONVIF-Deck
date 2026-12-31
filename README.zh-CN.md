@@ -46,24 +46,27 @@
 - **自适应解码预算**：单画面 / 聚焦模式上限 `1280px · 25 FPS`，多分屏模式自动切换 `768px · 15 FPS` 并优先子码流，兼顾清晰度与 CPU 占用。
 - **异常自恢复**：`TCP → UDP`（`461 Unsupported Transport`）自动回退、10 秒连接超时检测、8 秒无新帧看门狗、`2s / 4s / 8s` 指数退避自动重连，并提供画面内“重试连接”按钮。
 - **完整监看操控**：支持一键填入空闲画面、重连全部异常、分屏间拖拽互换位置、暂停/继续、单路截图、实时分辨率/FPS 读数与右键快捷菜单。
+- **工作现场自动恢复**：手动添加的摄像头与上次的预览墙布局（画面位置 + 码流选择）会被记住，下次启动后设备一就绪即自动回到原位。
+- **防账号锁定**：RTSP 认证失败时不再自动反复重连，避免触发摄像头“多次密码错误锁定账号”，并提示前往凭据管理更新。
 
 ### 4. 系统级凭据安全与工程化交付
 - **统一双栏凭据工作区**：左侧直观列出“全局默认账号”与全部摄像头（标明“继承默认”/“专用凭据”），右侧一键保存、测试连接或“恢复使用默认账号”。
-- **保存即自动重连**：更新设备专用凭据后，若该摄像头在预览墙中处于失败/超时状态，自动使用新凭据重试。
+- **保存即自动重试**：更新默认或专用凭据后，读取失败的设备会自动重新读取，预览墙中失败/超时的画面也会使用新凭据重连。
+- **有序并发读取**：大量设备同时上线时最多并行读取 4 台，其余排队，避免瞬间占满网络与线程。
 - **结构化运行日志**：上限 2,000 条的分级着色日志，支持“全部 / 错误与警告 / 发现与认证 / 实时预览”筛选芯片、关键字搜索、一键复制与导出 `.log`。
 - **克制且清晰的动效反馈**：侧边栏滑动高亮条与实时计数角标、脉冲状态点、连接旋转指示器、自动消失浮动提示 Toast 与内联 `✓` 复制反馈。
 
 ## 下载与快速上手
 
-### 预编译安装包（v1.2.0）
+### 预编译安装包（v1.3.0）
 
 | 平台 | 文件 | 说明 |
 | :--- | :--- | :--- |
-| macOS (Apple Silicon) | [`ONVIF-Deck-v1.2.0-macOS-arm64.dmg`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-macOS-arm64.dmg) | 推荐，支持 M1–M4+，拖入“应用程序”安装 |
-| macOS (Apple Silicon) | [`ONVIF-Deck-v1.2.0-macOS-arm64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-macOS-arm64.zip) | 免安装压缩包 |
-| Windows (x64) | [`ONVIF-Deck-v1.2.0-Windows-x64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-Windows-x64.zip) | 解压后运行 `ONVIF-Deck\ONVIF-Deck.exe` |
-| Linux (x64) | [`ONVIF-Deck-v1.2.0-Linux-x64.tar.gz`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-Linux-x64.tar.gz) | 解压后运行 `./ONVIF-Deck/ONVIF-Deck` |
-| 校验和 | [`SHA256SUMS.txt`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/SHA256SUMS.txt) | 完整发布清单见 [v1.2.0 版本说明](docs/releases/v1.2.0.md) |
+| macOS (Apple Silicon) | [`ONVIF-Deck-v1.3.0-macOS-arm64.dmg`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-macOS-arm64.dmg) | 推荐，支持 M1–M4+，拖入“应用程序”安装 |
+| macOS (Apple Silicon) | [`ONVIF-Deck-v1.3.0-macOS-arm64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-macOS-arm64.zip) | 免安装压缩包 |
+| Windows (x64) | [`ONVIF-Deck-v1.3.0-Windows-x64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-Windows-x64.zip) | 解压后运行 `ONVIF-Deck\ONVIF-Deck.exe` |
+| Linux (x64) | [`ONVIF-Deck-v1.3.0-Linux-x64.tar.gz`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-Linux-x64.tar.gz) | 解压后运行 `./ONVIF-Deck/ONVIF-Deck` |
+| 校验和 | [`SHA256SUMS.txt`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/SHA256SUMS.txt) | 完整发布清单见 [v1.3.0 版本说明](docs/releases/v1.3.0.md) |
 
 > **macOS 首次启动提示**：二进制构建使用临时签名（ad-hoc signature），暂未经过 Apple 公证。若首次打开被拦截，请按住 `Control` 点击应用 → 选择“打开” → 再次确认“打开”（通常仅需一次）。Windows 若弹出 SmartScreen 提示，可核对 `SHA256SUMS.txt` 后继续运行。
 
@@ -112,6 +115,7 @@ onvif-deck
 | 拖拽设备卡片 → 预览位 | 将摄像头指定投放到目标分屏窗口 |
 | 拖拽预览位标题栏 → 另一预览位 | 互换或移动两个预览画面的位置 |
 | 双击预览画面 | 锁定当前镜头通道并切换至主码流聚焦 / 恢复分屏 |
+| 右键设备卡片 | 加入预览、重新读取、复制设备信息 / IP 地址、从列表移除 |
 
 ## 协议说明、安全机制与边界
 

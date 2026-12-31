@@ -2,6 +2,32 @@
 
 All notable changes to ONVIF Deck are documented in this file.
 
+## [1.3.0] - 2026-12-31
+
+### Added
+
+- **Session restore**: Manually added cameras are persisted and reloaded on launch; the preview-wall layout (tile index + selected stream token) is saved on exit and restored automatically once each camera has been read again. When default credentials are saved, a LAN scan starts automatically on launch.
+- **Device removal**: Right-click a device card to remove it from the list (also cancels its in-flight read, releases its preview tiles, and forgets it if it was added manually), or copy its IP address.
+- **Confirmation before "Stop all previews"** when two or more tiles are assigned.
+- **Global exception hook**: Uncaught errors inside Qt slots are written to the runtime log and surfaced as a toast instead of disappearing silently in windowed builds.
+- **Readable RTSP errors**: Common FFmpeg failures (401/403/404, connection refused, timeout, unreachable, 453) are translated into actionable hints.
+
+### Changed
+
+- ONVIF device reads now run through a bounded queue (max 4 concurrent); queued cards show "排队等待读取…". Connection tests use the same queue.
+- Saving default or per-camera credentials (and resetting an override) automatically re-reads devices that failed or were never read.
+- Snapshots default to a timestamped, filesystem-safe file name in the last-used folder, and capture the frame at click time.
+- ONVIF HTTP `User-Agent` now follows the package version.
+
+### Fixed
+
+- **Log view performance**: Each new log line used to re-render the entire (up to 2,000-line) HTML document and count alerts by scanning the buffer; lines are now appended incrementally with an O(1) alert counter, the document is capped by block count, search is debounced, and the view only auto-scrolls when already at the bottom. The test suite dropped from ~87 s to ~4 s as a side effect.
+- **Account lockout risk**: RTSP authentication failures were retried three times with backoff, which can trigger camera lockouts after repeated wrong passwords; they now fail immediately with guidance.
+- **User pause lost on layout change**: Switching 1/4/9 layouts or leaving focus mode resumed tiles the user had explicitly paused; automatic (hidden-tile) pauses and user pauses are now tracked separately.
+- **Slow shutdown**: Closing with a busy wall waited up to 3.5 s per tile sequentially; all decoders are now stopped in parallel and joined under one shared deadline.
+- **Stale results / stuck pending previews**: Results for removed devices are ignored, and a failed read clears the "add to preview when ready" request with a clear toast (auth failures point to the Credentials page).
+- **Credential leakage in errors**: Any `user:password@` userinfo that FFmpeg echoes in error output is masked, regardless of encoding.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

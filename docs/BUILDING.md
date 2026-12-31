@@ -29,23 +29,23 @@ hdiutil create \
   -volname "ONVIF Deck" \
   -srcfolder "dist/ONVIF设备工作台.app" \
   -ov -format UDZO \
-  "dist/ONVIF-Deck-v1.2.0-macOS-arm64.dmg"
+  "dist/ONVIF-Deck-v1.3.0-macOS-arm64.dmg"
 
 ditto -c -k --sequesterRsrc --keepParent \
   "dist/ONVIF设备工作台.app" \
-  "dist/ONVIF-Deck-v1.2.0-macOS-arm64.zip"
+  "dist/ONVIF-Deck-v1.3.0-macOS-arm64.zip"
 ```
 
 ### Windows x64 (PowerShell)
 
 ```powershell
-Compress-Archive -Path "dist/ONVIF-Deck" -DestinationPath "dist/ONVIF-Deck-v1.2.0-Windows-x64.zip" -Force
+Compress-Archive -Path "dist/ONVIF-Deck" -DestinationPath "dist/ONVIF-Deck-v1.3.0-Windows-x64.zip" -Force
 ```
 
 ### Linux x64
 
 ```bash
-tar -czf "dist/ONVIF-Deck-v1.2.0-Linux-x64.tar.gz" -C dist ONVIF-Deck
+tar -czf "dist/ONVIF-Deck-v1.3.0-Linux-x64.tar.gz" -C dist ONVIF-Deck
 ```
 
 ## Automated GitHub Releases

@@ -46,24 +46,27 @@ Inspecting IP cameras on a local network usually means juggling legacy browser p
 - **Adaptive decode budget**: Caps decode at `1280px · 25 FPS` in 1-view/focus mode and `768px · 15 FPS` in multi-view grids (preferring sub-streams automatically).
 - **Automatic recovery**: Falls back from `RTSP/TCP` to `UDP` on `461 Unsupported Transport`, runs a 10s connect timeout + 8s post-frame stall watchdog, auto-reconnects with `2s / 4s / 8s` backoff, and exposes an inline **Retry** overlay.
 - **Complete wall controls**: One-click **Fill Available Devices**, **Reconnect Failed**, tile-to-tile drag-and-drop swap, pause/resume, snapshot export, live resolution/FPS telemetry, and right-click context menu.
+- **Session restore**: Manually added cameras and the last preview-wall layout (tile position + selected stream) are remembered and restored automatically as soon as each camera is back online.
+- **Lockout-safe retries**: RTSP authentication failures are never retried automatically, so a wrong password cannot trip the camera's failed-login account lockout.
 
 ### 4. Credential Safety & Engineering Polish
 - **Unified two-column Credentials workspace**: Left column lists the global default account alongside every camera with live override badges; right column saves, tests, or resets custom overrides back to default in one click.
-- **Auto-retry on credential update**: Updating credentials for a camera automatically retries any failed or timed-out tiles showing that camera.
+- **Auto-retry on credential update**: Saving default or per-camera credentials re-reads devices that failed and reconnects failed or timed-out tiles with the new account.
+- **Orderly concurrent reads**: At most 4 devices are queried in parallel; the rest queue, so large networks no longer spawn dozens of simultaneous connections.
 - **Structured runtime logs**: Bounded 2,000-entry ring buffer with severity colors, filter chips (`All`, `Warnings & Errors`, `Discovery & Auth`, `Preview`), live search, copy, and `.log` export.
 - **Purposeful motion & feedback**: Sliding sidebar active indicator with live count badges, pulsing status dots, connecting spinner arc, floating auto-dismiss toast notifications, and inline `✓` copy confirmation.
 
 ## Downloads & Quick Start
 
-### Prebuilt binaries (v1.2.0)
+### Prebuilt binaries (v1.3.0)
 
 | Platform | Archive | Notes |
 | :--- | :--- | :--- |
-| macOS (Apple Silicon) | [`ONVIF-Deck-v1.2.0-macOS-arm64.dmg`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-macOS-arm64.dmg) | Recommended (M1–M4+); drag into **Applications** |
-| macOS (Apple Silicon) | [`ONVIF-Deck-v1.2.0-macOS-arm64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-macOS-arm64.zip) | Portable archive |
-| Windows (x64) | [`ONVIF-Deck-v1.2.0-Windows-x64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-Windows-x64.zip) | Extract and run `ONVIF-Deck\ONVIF-Deck.exe` |
-| Linux (x64) | [`ONVIF-Deck-v1.2.0-Linux-x64.tar.gz`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/ONVIF-Deck-v1.2.0-Linux-x64.tar.gz) | Extract and run `./ONVIF-Deck/ONVIF-Deck` |
-| Checksums | [`SHA256SUMS.txt`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.2.0/SHA256SUMS.txt) | Full notes in [v1.2.0 release notes](docs/releases/v1.2.0.md) |
+| macOS (Apple Silicon) | [`ONVIF-Deck-v1.3.0-macOS-arm64.dmg`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-macOS-arm64.dmg) | Recommended (M1–M4+); drag into **Applications** |
+| macOS (Apple Silicon) | [`ONVIF-Deck-v1.3.0-macOS-arm64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-macOS-arm64.zip) | Portable archive |
+| Windows (x64) | [`ONVIF-Deck-v1.3.0-Windows-x64.zip`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-Windows-x64.zip) | Extract and run `ONVIF-Deck\ONVIF-Deck.exe` |
+| Linux (x64) | [`ONVIF-Deck-v1.3.0-Linux-x64.tar.gz`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/ONVIF-Deck-v1.3.0-Linux-x64.tar.gz) | Extract and run `./ONVIF-Deck/ONVIF-Deck` |
+| Checksums | [`SHA256SUMS.txt`](https://github.com/IceBigPig/ONVIF-Deck/releases/download/v1.3.0/SHA256SUMS.txt) | Full notes in [v1.3.0 release notes](docs/releases/v1.3.0.md) |
 
 > **macOS first launch**: Binaries currently use an ad-hoc signature and are not Apple-notarized. If macOS blocks the first launch, Control-click the app → choose **Open** → confirm **Open** (once). On Windows, verify `SHA256SUMS.txt` if SmartScreen prompts for an unsigned binary.
 
@@ -112,6 +115,7 @@ Severity-highlighted logs with category filters, live search, clipboard copy, an
 | Drag device card → tile | Assign camera to a specific tile |
 | Drag tile header → tile | Swap or move camera assignments between tiles |
 | Double-click preview tile | Focus tile on its current lens main stream / restore grid |
+| Right-click device card | Add to preview, re-read, copy report / IP address, remove from list |
 
 ## Protocol, Security & Limitations
 
