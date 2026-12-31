@@ -4,6 +4,30 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 
+def normalized_service_key(url: str, fallback_host: str = "") -> str:
+    """Return a canonical lowercase key for deduplicating manual and discovered devices."""
+    raw = (url or "").strip()
+    if not raw:
+        return fallback_host.strip().lower()
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return raw.lower().rstrip("/") or fallback_host.strip().lower()
+    host = (parsed.hostname or fallback_host).strip().lower()
+    if not host:
+        return raw.lower().rstrip("/")
+    scheme = (parsed.scheme or "http").lower()
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    formatted_host = f"[{host}]" if ":" in host else host
+    if port and port != default_port:
+        formatted_host = f"{formatted_host}:{port}"
+    path = (parsed.path or "/onvif/device_service").rstrip("/").lower()
+    return f"{scheme}://{formatted_host}{path}"
+
+
 @dataclass(slots=True)
 class DiscoveredDevice:
     endpoint: str
@@ -25,6 +49,10 @@ class DiscoveredDevice:
             return urlsplit(self.device_service_url).hostname or self.remote_address
         except ValueError:
             return self.remote_address
+
+    @property
+    def service_key(self) -> str:
+        return normalized_service_key(self.device_service_url, self.remote_address)
 
     @property
     def display_name(self) -> str:
@@ -89,3 +117,4 @@ class DeviceDetails:
     information: DeviceInformation
     streams: list[StreamProfile]
     media_service_url: str = ""
+    media_protocol: str = "Media1"

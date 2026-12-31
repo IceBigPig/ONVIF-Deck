@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+import os
+from collections import deque
+from html import escape
 
-from PySide6.QtCore import Qt, QTime
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QTime
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QComboBox,
+    QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import __version__
 from .credentials import (
     DEFAULT_PROFILE,
     Credential,
@@ -31,143 +34,362 @@ from .credentials import (
 )
 from .dashboard import (
     CredentialsPanel,
+    CredentialTargetList,
     DeviceInspector,
     DeviceList,
+    ManualDeviceDialog,
     VideoTile,
     VideoWall,
     copy_text,
     device_text,
 )
 from .models import DeviceDetails, DiscoveredDevice, StreamProfile
+from .widgets import (
+    FilterChipGroup,
+    LogEntry,
+    ScanProgressBar,
+    SidebarNav,
+    StyledComboBox,
+    ToastBanner,
+    make_vector_icon,
+)
 from .workers import DeviceQueryThread, DiscoveryThread
 
 APP_STYLE = """
 QWidget {
-  color: #172033; font-size: 13px;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei";
+  color: #0f172a;
+  font-size: 13px;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+               "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC",
+               "WenQuanYi Zen Hei", sans-serif;
 }
 QMainWindow, QWidget#appRoot, QWidget#workspace, QWidget#page,
-QStackedWidget#pageStack { background: #f4f6f9; }
+QStackedWidget#pageStack { background: #f3f6fa; }
 QLabel { background: transparent; }
-QFrame#sidebar { background: #101c2b; border: 0; }
-QLabel#brand { color: white; font-size: 19px; font-weight: 760; }
-QLabel#brandSub { color: #8291a5; font-size: 11px; }
-QLabel#sidebarSection { color: #627389; font-size: 10px; font-weight: 700; }
-QLabel#sidebarStatus {
-  color: #aebdd0; background: #172638; border: 1px solid #26384d;
-  border-radius: 8px; padding: 9px;
+
+/* Sidebar */
+QFrame#sidebar { background: #0f172a; border: 0; }
+QLabel#brand { color: #f8fafc; font-size: 16px; font-weight: 760; letter-spacing: 0.2px; }
+QLabel#brandSub { color: #94a3b8; font-size: 11px; }
+QLabel#sidebarSection {
+  color: #64748b; font-size: 10px; font-weight: 700; padding-left: 6px;
 }
+QFrame#sidebarStatusCard {
+  background: #172338; border: 1px solid #24344d; border-radius: 9px;
+}
+QLabel#sidebarStatusTitle { color: #cbd5e1; font-size: 11px; font-weight: 650; }
+QLabel#sidebarStatusSub { color: #7e93ad; font-size: 10px; }
+QLabel#sidebarVersion { color: #64748b; font-size: 11px; padding-top: 2px; }
 QPushButton#navButton {
-  background: transparent; color: #c6d1df; border: 0; border-radius: 8px;
-  padding: 11px 12px; text-align: left; font-weight: 630;
+  background: transparent; color: #cbd5e1; border: 0; border-radius: 9px;
+  padding: 9px 12px 9px 14px; text-align: left; font-weight: 600; font-size: 13px;
 }
-QPushButton#navButton:hover { background: #1a2a3e; color: white; }
-QPushButton#navButton[active="true"] { background: #15569d; color: white; }
-QFrame#topBar { background: white; border-bottom: 1px solid #dfe5ec; }
-QLabel#pageTitle { font-size: 20px; font-weight: 760; color: #111c2c; }
-QLabel#pageSubtitle { color: #778497; font-size: 11px; }
+QPushButton#navButton:hover { background: #1a2942; color: #ffffff; }
+QPushButton#navButton[active="true"] { background: #173a6e; color: #ffffff; font-weight: 680; }
+
+/* Top bar */
+QFrame#topBar { background: #ffffff; border-bottom: 1px solid #e2e8f0; }
+QLabel#pageTitle { font-size: 20px; font-weight: 760; color: #0f172a; }
+QLabel#pageSubtitle { color: #64748b; font-size: 11px; }
 QLabel#summaryChip {
-  background: #f0f4f8; border: 1px solid #dde5ee; border-radius: 7px;
-  padding: 6px 10px; font-weight: 650;
+  background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0;
+  border-radius: 8px; padding: 5px 11px; font-weight: 650; font-size: 12px;
 }
 QLabel#onlineChip {
-  background: #eaf8ef; color: #1b7a43; border: 1px solid #d0edda;
-  border-radius: 7px; padding: 6px 10px; font-weight: 650;
+  background: #ecfdf5; color: #15803d; border: 1px solid #bbf7d0;
+  border-radius: 8px; padding: 5px 11px; font-weight: 650; font-size: 12px;
 }
+QLabel#onlineChip[state="working"] {
+  background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;
+}
+QLabel#onlineChip[state="error"] {
+  background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;
+}
+
+/* Buttons */
 QPushButton, QToolButton {
-  background: #e9eff6; color: #25364b; border: 0; border-radius: 7px;
-  padding: 7px 11px; font-weight: 620;
+  background: #eef2f6; color: #1e293b; border: 1px solid #e2e8f0;
+  border-radius: 8px; padding: 7px 12px; font-weight: 620;
 }
-QPushButton:hover, QToolButton:hover { background: #dce7f3; }
-QPushButton:disabled, QToolButton:disabled { color: #9aa6b4; background: #eef1f4; }
-QPushButton#primary, QPushButton#miniPrimary { background: #1672e8; color: white; }
-QPushButton#primary:hover, QPushButton#miniPrimary:hover { background: #0f62c9; }
-QPushButton#miniPrimary { padding: 6px 9px; font-size: 11px; }
-QPushButton#danger { background: #fff0f0; color: #ad3030; }
-QPushButton#ghostButton { background: transparent; color: #1672e8; }
+QPushButton:hover, QToolButton:hover { background: #e2e8f0; border-color: #cbd5e1; }
+QPushButton:pressed, QToolButton:pressed { background: #cbd5e1; }
+QPushButton:disabled, QToolButton:disabled {
+  color: #94a3b8; background: #f1f5f9; border-color: #e2e8f0;
+}
+QPushButton#primary, QPushButton#miniPrimary {
+  background: #1672e8; color: #ffffff; border: 1px solid #1672e8;
+}
+QPushButton#primary:hover, QPushButton#miniPrimary:hover {
+  background: #1261c9; border-color: #1261c9;
+}
+QPushButton#primary:disabled, QPushButton#miniPrimary:disabled {
+  background: #93c5fd; border-color: #93c5fd; color: #eff6ff;
+}
+QPushButton#miniPrimary { padding: 5px 10px; font-size: 11px; border-radius: 7px; }
+QPushButton#compactBtn { padding: 5px 9px; font-size: 11px; border-radius: 7px; }
+QPushButton#compactBtn[copied="true"], QToolButton#inlineCopyBtn[copied="true"] {
+  background: #dcfce7; color: #15803d; border-color: #86efac;
+}
+QPushButton#danger {
+  background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;
+}
+QPushButton#danger:hover { background: #fee2e2; border-color: #fca5a5; }
+QPushButton#danger:disabled {
+  background: #f8fafc; color: #94a3b8; border-color: #e2e8f0;
+}
 QPushButton#segmented {
-  background: white; border: 1px solid #d9e2ec; border-radius: 7px;
-  padding: 7px 16px;
+  background: #ffffff; color: #334155; border: 1px solid #d7e0ea;
+  border-radius: 8px; padding: 6px 15px; font-weight: 620;
 }
-QPushButton#segmented:checked { background: #1672e8; color: white; border-color: #1672e8; }
-QLineEdit, QComboBox {
-  background: white; border: 1px solid #d5dee8; border-radius: 7px;
-  padding: 7px 9px; selection-background-color: #1e73db;
+QPushButton#segmented:hover { background: #f1f5f9; }
+QPushButton#segmented:checked {
+  background: #1672e8; color: #ffffff; border-color: #1672e8;
 }
-QLineEdit:focus, QComboBox:focus { border-color: #3986e8; }
+QPushButton#filterChip {
+  background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0;
+  border-radius: 13px; padding: 4px 12px; font-size: 11px; font-weight: 620;
+}
+QPushButton#filterChip:hover { background: #e2e8f0; color: #0f172a; }
+QPushButton#filterChip:checked {
+  background: #0f172a; color: #ffffff; border-color: #0f172a;
+}
+QToolButton#inlineCopyBtn {
+  background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; padding: 0;
+}
+QToolButton#cardCopyBtn {
+  background: #eef2f6; color: #1e293b; border: 1px solid #e2e8f0;
+  border-radius: 7px; padding: 0 8px; font-size: 11px; font-weight: 620;
+}
+QToolButton#cardCopyBtn:hover { background: #e2e8f0; border-color: #cbd5e1; }
+
+/* Inputs & Custom Styled ComboBoxes */
+QLineEdit {
+  background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;
+  padding: 7px 10px; selection-background-color: #1672e8; selection-color: #ffffff;
+}
+QLineEdit:focus { border-color: #2563eb; }
+QComboBox {
+  background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
+  border-radius: 8px; padding: 6px 28px 6px 10px; font-weight: 600;
+}
+QComboBox:hover { border-color: #94a3b8; }
+QComboBox:focus { border-color: #2563eb; }
+QComboBox::drop-down { width: 0; border: 0; background: transparent; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
+QComboBox QAbstractItemView {
+  background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
+  border-radius: 8px; padding: 4px; outline: 0;
+  selection-background-color: #e8f1fe; selection-color: #0f4ea3;
+}
+QComboBox[darkCombo="true"] {
+  background: #1e293b; color: #f1f5f9; border: 1px solid #334155;
+  border-radius: 6px; padding: 3px 26px 3px 8px; font-size: 11px; font-weight: 600;
+}
+QComboBox[darkCombo="true"]:hover { background: #263549; border-color: #475569; }
+QComboBox[darkCombo="true"] QAbstractItemView {
+  background: #0f172a; color: #f1f5f9; border: 1px solid #334155;
+  selection-background-color: #1d4ed8; selection-color: #ffffff;
+}
+
+/* Containers & Transparent Scroll Areas */
 QFrame#toolbar, QFrame#devicePane, QFrame#deviceInspector,
-QFrame#credentialsPanel, QFrame#logPageCard {
-  background: white; border: 1px solid #dfe6ee; border-radius: 10px;
+QFrame#credentialsListPane, QFrame#credentialsPanel, QFrame#logPageCard {
+  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;
 }
-QFrame#devicePane { min-width: 316px; max-width: 350px; }
-QLabel#sectionTitle { font-size: 15px; font-weight: 730; }
-QLabel#inspectorTitle, QLabel#formTitle { font-size: 18px; font-weight: 760; }
-QLabel#emptyIcon { color: #8ea2b8; font-size: 44px; }
-QLabel#emptyTitle { font-size: 16px; font-weight: 720; }
-QFrame#emptyState { background: #fafbfd; border: 1px dashed #d4dee9; border-radius: 10px; }
+QFrame#devicePane { min-width: 316px; max-width: 348px; }
+QFrame#credentialsListPane { min-width: 296px; max-width: 332px; }
+QScrollArea, QScrollArea > QWidget > QWidget, QWidget#scrollBody {
+  background: transparent; border: 0;
+}
+
+/* Typography & Badges */
+QLabel#sectionTitle { font-size: 14px; font-weight: 740; color: #0f172a; }
+QLabel#inspectorTitle, QLabel#formTitle { font-size: 18px; font-weight: 760; color: #0f172a; }
+QLabel#cardHeading { font-size: 14px; font-weight: 730; color: #0f172a; }
+QLabel#fieldLabelStrong { font-size: 12px; font-weight: 680; color: #1e293b; }
+QLabel#emptyIcon { color: #94a3b8; font-size: 42px; }
+QLabel#emptyTitle { font-size: 16px; font-weight: 730; color: #1e293b; }
+QFrame#emptyState {
+  background: #f8fafc; border: 1.5px dashed #cbd5e1; border-radius: 10px;
+}
+QLabel#deviceName { font-size: 13px; font-weight: 700; color: #0f172a; }
+QLabel#badge {
+  background: #f1f5f9; color: #475569; border-radius: 6px;
+  padding: 2px 7px; font-size: 10px; font-weight: 650;
+}
+QLabel#protocolBadge {
+  background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;
+  border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700;
+}
+QLabel#credBadgeCustom {
+  background: #fef3c7; color: #b45309; border: 1px solid #fde68a;
+  border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700;
+}
+QLabel#metricChip {
+  background: #f1f5f9; color: #334155; border-radius: 5px;
+  padding: 2px 7px; font-size: 11px;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+}
+QLabel#muted, QLabel#fieldName { color: #64748b; font-size: 11px; }
+QLabel#monoMuted {
+  color: #64748b; font-size: 11px;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+}
+QLabel#hint { color: #64748b; font-size: 11px; }
+QLabel#urlPreviewHint {
+  color: #1d4ed8; font-size: 11px; background: #eff6ff;
+  border-radius: 6px; padding: 5px 8px;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+}
+QLabel#dialogError { color: #b91c1c; font-size: 12px; font-weight: 600; }
+QLabel#cardStatus { color: #15803d; font-size: 11px; font-weight: 600; }
+QLabel#cardStatus[error="true"] { color: #b91c1c; }
+QLabel#fieldValue { color: #1e293b; font-size: 12px; }
+QLabel#monoFieldValue {
+  color: #1e293b; font-size: 11px;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+}
+
+/* Lists & Cards */
 QListWidget#deviceList { background: transparent; border: 0; outline: 0; }
 QListWidget#deviceList::item { background: transparent; border: 0; }
-QFrame#deviceCard { background: #fbfcfe; border: 1px solid #e0e7ef; border-radius: 9px; }
-QFrame#deviceCard:hover { border-color: #9ec5f5; background: #f6faff; }
-QFrame#deviceCard[selected="true"] { border: 1px solid #4e99ef; background: #eaf3ff; }
-QLabel#deviceName { font-size: 13px; font-weight: 700; }
-QLabel#onlineDot { color: #19a65a; font-size: 12px; }
-QLabel#badge { background: #edf2f7; color: #526274; border-radius: 5px; padding: 3px 6px; font-size: 10px; }
-QLabel#muted, QLabel#fieldName { color: #718095; font-size: 11px; }
-QLabel#hint { color: #7d8998; font-size: 11px; }
-QLabel#cardStatus { color: #22824a; font-size: 11px; }
-QLabel#cardStatus[error="true"] { color: #b33a3a; }
+QFrame#deviceCard, QFrame#credTargetRow {
+  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
+}
+QFrame#deviceCard:hover, QFrame#credTargetRow:hover {
+  border-color: #93c5fd; background: #f0f7ff;
+}
+QFrame#deviceCard[selected="true"], QFrame#credTargetRow[selected="true"] {
+  border: 1.5px solid #2563eb; background: #eff6ff;
+}
 QFrame#contentCard {
-  background: #fbfcfe; border: 1px solid #e0e7ef; border-radius: 9px;
+  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
 }
-QLabel#cardHeading { font-size: 14px; font-weight: 730; }
-QLabel#fieldValue { color: #2b3c52; font-size: 11px; }
-QFrame#wideStreamRow { background: white; border: 1px solid #e3e9f0; border-radius: 8px; }
-QFrame#wideStreamRow:hover { border-color: #b7cce3; }
-QLabel#roleBadge {
-  background: #e9f4ff; color: #1264ba; border-radius: 5px;
-  padding: 4px 7px; font-size: 11px; font-weight: 700;
+QFrame#wideStreamRow {
+  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 9px;
 }
-QLabel#streamName { font-weight: 700; }
-QLineEdit#streamUri { background: #f4f7fa; color: #516176; border: 0; font-size: 11px; }
-QFrame#credentialsPanel { background: white; }
+QFrame#wideStreamRow:hover { border-color: #93c5fd; }
+QLabel#roleBadgeMain {
+  background: #dbeafe; color: #1d4ed8; border-radius: 6px;
+  padding: 3px 8px; font-size: 11px; font-weight: 700;
+}
+QLabel#roleBadgeSub {
+  background: #ccfbf1; color: #0f766e; border-radius: 6px;
+  padding: 3px 8px; font-size: 11px; font-weight: 700;
+}
+QLabel#roleBadgeAux {
+  background: #e2e8f0; color: #334155; border-radius: 6px;
+  padding: 3px 8px; font-size: 11px; font-weight: 700;
+}
+QLabel#streamName { font-weight: 700; font-size: 12px; color: #0f172a; }
+QLineEdit#streamUri {
+  background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0;
+  border-radius: 6px; padding: 6px 9px; font-size: 11px;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+}
 QLabel#securityHint {
-  background: #eef7ff; color: #416783; border: 1px solid #d6e9f8;
-  border-radius: 7px; padding: 10px;
+  background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe;
+  border-radius: 8px; padding: 10px 12px; font-size: 12px;
 }
-QFrame#tipCard { background: #fafbfd; border: 1px solid #e1e7ee; border-radius: 8px; }
-QWidget#videoWall { background: #e4e9ef; border-radius: 10px; }
-QFrame#videoTile { background: #0d1723; border: 1px solid #2b3b4e; border-radius: 9px; }
-QFrame#videoHeader, QFrame#videoFooter { background: #182535; border: 0; }
-QLabel#videoTitle { color: white; font-weight: 680; }
-QLabel#videoMeta, QLabel#videoState { color: #bcc9d8; font-size: 11px; }
-QLabel#videoSurface { background: #07111d; color: #8290a3; font-size: 13px; }
-QComboBox#streamCombo { background: #26384b; color: white; border: 0; padding: 5px 8px; }
+QFrame#tipCard {
+  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px;
+}
+
+/* Dark NVR Video Wall */
+QFrame#videoWall {
+  background: #0b111b; border: 1px solid #1e293b; border-radius: 12px;
+}
+QFrame#videoTile {
+  background: #060a10; border: 1px solid #1e293b; border-radius: 9px;
+}
+QFrame#videoHeader, QFrame#videoFooter {
+  background: #111827; border: 0;
+}
+QFrame#videoHeader { border-bottom: 1px solid #1f2937; }
+QFrame#videoFooter { border-top: 1px solid #1f2937; }
+QLabel#videoTitle { color: #f8fafc; font-weight: 680; font-size: 12px; }
+QLabel#videoMeta {
+  color: #cbd5e1; font-size: 11px;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+}
+QLabel#videoState { color: #94a3b8; font-size: 11px; font-weight: 600; }
+QLabel#tileCodecChip {
+  background: #1e293b; color: #7dd3fc; border-radius: 4px;
+  padding: 1px 6px; font-size: 10px; font-weight: 680;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+}
+QToolButton#tileToolBtn {
+  background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+  border-radius: 6px; padding: 0; font-size: 12px; font-weight: 600;
+}
+QToolButton#tileToolBtn:hover { background: #334155; color: #ffffff; }
+QToolButton#tileToolBtn:disabled {
+  background: #131c2b; color: #475569; border-color: #1e293b;
+}
+QPushButton#tileRetryButton {
+  background: #1672e8; color: #ffffff; border: 1px solid #38bdf8;
+  border-radius: 15px; padding: 4px 12px; font-size: 12px; font-weight: 650;
+}
+QPushButton#tileRetryButton:hover { background: #1d4ed8; }
+
+/* Logs */
 QTextEdit#logEdit {
-  background: #0f1a28; color: #c5d2e0; border: 0; border-radius: 8px;
-  padding: 12px; font-family: "SF Mono", Menlo, monospace; font-size: 12px;
+  background: #0b111b; color: #e2e8f0; border: 1px solid #1e293b;
+  border-radius: 9px; padding: 12px; font-size: 12px;
+  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
 }
-QStatusBar { background: white; border-top: 1px solid #dfe5ec; color: #526274; }
-QScrollBar:vertical { background: transparent; width: 9px; margin: 2px; }
-QScrollBar::handle:vertical { background: #c5cfda; border-radius: 4px; min-height: 28px; }
+
+/* Status bar & Scrollbars */
+QStatusBar {
+  background: #ffffff; border-top: 1px solid #e2e8f0; color: #475569; font-size: 11px;
+}
+QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
+QScrollBar::handle:vertical { background: #cbd5e1; border-radius: 4px; min-height: 28px; }
+QScrollBar::handle:vertical:hover { background: #94a3b8; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
+
+
+def _infer_log_level(message: str) -> str:
+    if any(word in message for word in ("失败", "错误", "无法", "中断")):
+        return "ERR"
+    if any(word in message for word in ("超时", "警告", "未找到", "已满")):
+        return "WARN"
+    if any(word in message for word in ("成功", "已安全保存", "已恢复", "截图已保存")):
+        return "OK"
+    return "INFO"
+
+
+def _infer_log_category(message: str) -> str:
+    if any(word in message for word in ("预览", "RTSP", "画面", "布局", "截图", "重连")):
+        return "preview"
+    if any(word in message for word in ("凭据", "认证", "账号", "钥匙串")):
+        return "auth"
+    if any(word in message for word in ("发现", "扫描", "读取", "设备")):
+        return "discovery"
+    return "system"
 
 
 class MainWindow(QMainWindow):
     def __init__(self, credential_store: CredentialStore | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("ONVIF 设备工作台")
+        self.setWindowTitle(f"ONVIF Deck · 设备工作台 v{__version__}")
         self.resize(1580, 980)
         self.setMinimumSize(1180, 760)
         self.setStyleSheet(APP_STYLE)
 
         self.devices: dict[str, DiscoveredDevice] = {}
         self.details: dict[str, DeviceDetails] = {}
+        self._service_index: dict[str, str] = {}  # normalized_service_key -> primary key
         self._scan_thread: DiscoveryThread | None = None
         self._query_threads: dict[str, DeviceQueryThread] = {}
         self._pending_preview: set[str] = set()
-        self._log_entries = 0
+        self._log_entries: deque[LogEntry] = deque(maxlen=2000)
+        self._log_filter_mode = "all"
+        self._log_search_query = ""
+        self._page_anim: QPropertyAnimation | None = None
+        self._allow_animations = os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+
         self.credential_store = credential_store or CredentialStore()
         self.session_credentials: dict[str, Credential] = {}
         default_credential = self.credential_store.load(DEFAULT_PROFILE)
@@ -175,9 +397,10 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._wire_events()
+        self.credentials_panel.set_context(DEFAULT_PROFILE, None, False)
         self.credentials_panel.set_credential(default_credential)
         self._restore_window_state()
-        self._activate_nav(0)
+        self._activate_nav(0, animate=False)
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -185,7 +408,9 @@ class MainWindow(QMainWindow):
         root_layout = QHBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
-        root_layout.addWidget(self._build_sidebar())
+
+        self.sidebar = SidebarNav(__version__)
+        root_layout.addWidget(self.sidebar)
 
         workspace = QWidget()
         workspace.setObjectName("workspace")
@@ -206,63 +431,32 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("就绪 · 配置凭据后扫描局域网摄像头")
-
-    def _build_sidebar(self) -> QFrame:
-        sidebar = QFrame()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(158)
-        layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(12, 20, 12, 14)
-        layout.setSpacing(7)
-        brand = QLabel("ONVIF\n设备工作台")
-        brand.setObjectName("brand")
-        brand_sub = QLabel("发现 · 识别 · 多路预览")
-        brand_sub.setObjectName("brandSub")
-        layout.addWidget(brand)
-        layout.addWidget(brand_sub)
-        layout.addSpacing(20)
-        section = QLabel("工作区")
-        section.setObjectName("sidebarSection")
-        layout.addWidget(section)
-
-        self.nav_buttons: list[QPushButton] = []
-        for text in ("◉  设备发现", "▣  实时预览", "⚙  凭据管理", "▤  运行日志"):
-            button = QPushButton(text)
-            button.setObjectName("navButton")
-            button.setProperty("active", False)
-            layout.addWidget(button)
-            self.nav_buttons.append(button)
-        layout.addStretch(1)
-        self.sidebar_status = QLabel("Media2 优先\nFFmpeg · RTSP/TCP")
-        self.sidebar_status.setObjectName("sidebarStatus")
-        self.sidebar_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.sidebar_status)
-        version = QLabel("V1.1.1")
-        version.setObjectName("brandSub")
-        version.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(version)
-        return sidebar
+        self.toast = ToastBanner(self)
 
     def _build_topbar(self) -> QFrame:
         topbar = QFrame()
         topbar.setObjectName("topBar")
-        topbar.setFixedHeight(76)
+        topbar.setFixedHeight(74)
         layout = QHBoxLayout(topbar)
-        layout.setContentsMargins(20, 11, 18, 11)
+        layout.setContentsMargins(20, 10, 18, 10)
+        layout.setSpacing(8)
+
         title_box = QVBoxLayout()
         title_box.setSpacing(1)
         self.page_title = QLabel("设备发现")
         self.page_title.setObjectName("pageTitle")
-        self.page_subtitle = QLabel("扫描局域网并识别设备与码流")
+        self.page_subtitle = QLabel("扫描局域网并识别设备、通道与码流")
         self.page_subtitle.setObjectName("pageSubtitle")
         title_box.addWidget(self.page_title)
         title_box.addWidget(self.page_subtitle)
+
         self.device_chip = QLabel("0 台设备")
         self.device_chip.setObjectName("summaryChip")
         self.stream_chip = QLabel("0 路码流")
         self.stream_chip.setObjectName("summaryChip")
         self.online_chip = QLabel("等待扫描")
         self.online_chip.setObjectName("onlineChip")
+
         self.auth_button = QPushButton("凭据设置")
         self.manual_button = QPushButton("手动添加")
         self.stop_all_button = QPushButton("停止全部预览")
@@ -272,8 +466,9 @@ class MainWindow(QMainWindow):
         self.stop_scan_button.setEnabled(False)
         self.scan_button = QPushButton("扫描设备")
         self.scan_button.setObjectName("primary")
+
         layout.addLayout(title_box)
-        layout.addSpacing(16)
+        layout.addSpacing(12)
         layout.addWidget(self.device_chip)
         layout.addWidget(self.stream_chip)
         layout.addWidget(self.online_chip)
@@ -290,7 +485,7 @@ class MainWindow(QMainWindow):
         page = QWidget()
         page.setObjectName("page")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(10)
         return page, layout
 
@@ -299,16 +494,33 @@ class MainWindow(QMainWindow):
         toolbar = QFrame()
         toolbar.setObjectName("toolbar")
         bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(12, 9, 12, 9)
+        bar.setContentsMargins(12, 8, 12, 8)
+        bar.setSpacing(10)
+
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("搜索设备名称、IP 或型号")
+        self.search_edit.setPlaceholderText("搜索设备名称、IP、厂商、型号或编码 (Ctrl+F)")
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setMaximumWidth(520)
-        hint = QLabel("选择设备后在右侧查看全部信息；“加入预览”会自动进入预览页")
-        hint.setObjectName("hint")
+        self.search_edit.setMinimumWidth(260)
+        self.search_edit.setMaximumWidth(460)
+
+        self.device_filter_chips = FilterChipGroup(
+            [
+                ("all", "全部"),
+                ("online", "在线"),
+                ("attention", "待处理/异常"),
+                ("multichannel", "多通道"),
+            ]
+        )
         bar.addWidget(self.search_edit, 1)
+        bar.addWidget(self.device_filter_chips)
+        bar.addStretch(1)
+        hint = QLabel("双击卡片加入预览 · 支持拖入分屏")
+        hint.setObjectName("hint")
         bar.addWidget(hint)
         layout.addWidget(toolbar)
+
+        self.scan_progress = ScanProgressBar()
+        layout.addWidget(self.scan_progress)
 
         body = QHBoxLayout()
         body.setSpacing(10)
@@ -328,15 +540,19 @@ class MainWindow(QMainWindow):
         self.device_title = QLabel("已发现设备 (0)")
         self.device_title.setObjectName("sectionTitle")
         refresh = QToolButton()
-        refresh.setText("↻")
-        refresh.setToolTip("重新扫描")
+        refresh.setObjectName("inlineCopyBtn")
+        refresh.setIcon(make_vector_icon("refresh", "#334155", 14))
+        refresh.setIconSize(QSize(14, 14))
+        refresh.setFixedSize(28, 28)
+        refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh.setToolTip("重新扫描 (Ctrl+R)")
         header.addWidget(self.device_title)
         header.addStretch(1)
         header.addWidget(refresh)
         layout.addLayout(header)
         self.device_list = DeviceList()
         layout.addWidget(self.device_list, 1)
-        hint = QLabel("点击卡片查看详情；双击直接加入预览")
+        hint = QLabel("点击卡片查看详情；双击或拖动至实时预览页")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -349,6 +565,8 @@ class MainWindow(QMainWindow):
         toolbar.setObjectName("toolbar")
         bar = QHBoxLayout(toolbar)
         bar.setContentsMargins(12, 8, 12, 8)
+        bar.setSpacing(8)
+
         self.mode_group = QButtonGroup(self)
         self.mode_group.setExclusive(True)
         for count, text in ((1, "单画面"), (4, "四分屏"), (9, "九分屏")):
@@ -356,74 +574,116 @@ class MainWindow(QMainWindow):
             button.setObjectName("segmented")
             button.setCheckable(True)
             button.setChecked(count == 4)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.mode_group.addButton(button, count)
             button.toggled.connect(
                 lambda checked, count=count: checked and self.set_grid_mode(count)
             )
             bar.addWidget(button)
-        bar.addSpacing(12)
-        helper = QLabel("单画面优先主码流，多画面优先子码流")
-        helper.setObjectName("hint")
-        bar.addWidget(helper)
+
+        bar.addSpacing(6)
+        self.wall_status_chip = QLabel("0 / 4 画面运行中")
+        self.wall_status_chip.setObjectName("summaryChip")
+        bar.addWidget(self.wall_status_chip)
+
+        self.fill_wall_button = QPushButton("一键填入设备")
+        self.fill_wall_button.setToolTip("将尚未预览的已读取设备自动填入空闲画面")
+        self.reconnect_failed_button = QPushButton("重连异常")
+        self.reconnect_failed_button.setToolTip("重试所有连接失败或超时的预览位 (Ctrl+R)")
+        self.reconnect_failed_button.setEnabled(False)
+        bar.addWidget(self.fill_wall_button)
+        bar.addWidget(self.reconnect_failed_button)
         bar.addStretch(1)
-        self.preview_device_combo = QComboBox()
-        self.preview_device_combo.setMinimumWidth(280)
+
+        self.preview_device_combo = StyledComboBox()
+        self.preview_device_combo.setMinimumWidth(250)
+        self.preview_device_combo.set_popup_min_width(310)
         self.preview_device_combo.addItem("选择要加入的设备", "")
         self.preview_add_button = QPushButton("加入空闲画面")
         self.preview_add_button.setObjectName("primary")
         bar.addWidget(self.preview_device_combo)
         bar.addWidget(self.preview_add_button)
         layout.addWidget(toolbar)
+
         self.video_wall = VideoWall()
         layout.addWidget(self.video_wall, 1)
         return page
 
     def _build_credentials_page(self) -> QWidget:
         page, layout = self._page()
-        toolbar = QFrame()
-        toolbar.setObjectName("toolbar")
-        bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(12, 9, 12, 9)
-        label = QLabel("配置对象")
-        label.setObjectName("sectionTitle")
-        self.credential_device_combo = QComboBox()
-        self.credential_device_combo.setMinimumWidth(330)
-        self.credential_device_combo.addItem("默认账号（应用于所有普通设备）", "")
-        helper = QLabel("设备专用凭据会覆盖默认账号")
-        helper.setObjectName("hint")
-        bar.addWidget(label)
-        bar.addWidget(self.credential_device_combo)
-        bar.addWidget(helper)
-        bar.addStretch(1)
-        layout.addWidget(toolbar)
-        holder = QHBoxLayout()
-        holder.addStretch(1)
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
+        left_pane = QFrame()
+        left_pane.setObjectName("credentialsListPane")
+        left_layout = QVBoxLayout(left_pane)
+        left_layout.setContentsMargins(12, 14, 12, 12)
+        left_layout.setSpacing(8)
+        left_title = QLabel("凭据目标")
+        left_title.setObjectName("sectionTitle")
+        left_hint = QLabel("选择摄像头即可建立专用账号覆盖。")
+        left_hint.setObjectName("hint")
+        left_hint.setWordWrap(True)
+        self.credential_target_list = CredentialTargetList()
+        left_layout.addWidget(left_title)
+        left_layout.addWidget(left_hint)
+        left_layout.addWidget(self.credential_target_list, 1)
+
         self.credentials_panel = CredentialsPanel()
-        holder.addWidget(self.credentials_panel)
-        holder.addStretch(1)
-        layout.addLayout(holder, 1)
+        body.addWidget(left_pane)
+        body.addWidget(self.credentials_panel, 1)
+        layout.addLayout(body, 1)
         return page
 
     def _build_log_page(self) -> QWidget:
         page, layout = self._page()
+        toolbar = QFrame()
+        toolbar.setObjectName("toolbar")
+        bar = QHBoxLayout(toolbar)
+        bar.setContentsMargins(12, 8, 12, 8)
+        bar.setSpacing(10)
+
+        self.log_search_edit = QLineEdit()
+        self.log_search_edit.setPlaceholderText("搜索日志内容、IP 或状态 (Ctrl+F)")
+        self.log_search_edit.setClearButtonEnabled(True)
+        self.log_search_edit.setMinimumWidth(240)
+        self.log_search_edit.setMaximumWidth(400)
+
+        self.log_filter_chips = FilterChipGroup(
+            [
+                ("all", "全部"),
+                ("alert", "错误与警告"),
+                ("discovery", "发现与认证"),
+                ("preview", "实时预览"),
+            ]
+        )
+        bar.addWidget(self.log_search_edit, 1)
+        bar.addWidget(self.log_filter_chips)
+        bar.addStretch(1)
+        layout.addWidget(toolbar)
+
         card = QFrame()
         card.setObjectName("logPageCard")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 11, 12, 12)
+        card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(8)
         header = QHBoxLayout()
+        header.setSpacing(8)
         title = QLabel("运行日志")
         title.setObjectName("sectionTitle")
         self.log_count = QLabel("0 条")
         self.log_count.setObjectName("badge")
-        self.copy_log_button = QPushButton("复制全部")
+        self.export_log_button = QPushButton("导出日志")
+        self.copy_log_button = QPushButton("复制日志")
         self.clear_log_button = QPushButton("清空")
         header.addWidget(title)
         header.addWidget(self.log_count)
         header.addStretch(1)
+        header.addWidget(self.export_log_button)
         header.addWidget(self.copy_log_button)
         header.addWidget(self.clear_log_button)
         card_layout.addLayout(header)
+
         self.log_edit = QTextEdit()
         self.log_edit.setObjectName("logEdit")
         self.log_edit.setReadOnly(True)
@@ -433,20 +693,26 @@ class MainWindow(QMainWindow):
         return page
 
     def _wire_events(self) -> None:
+        self.sidebar.nav_changed.connect(self._activate_nav)
         self.scan_button.clicked.connect(self.start_scan)
         self.stop_scan_button.clicked.connect(self.stop_scan)
         self.stop_all_button.clicked.connect(self.stop_all_previews)
         self.manual_button.clicked.connect(self.add_manual_device)
         self.auth_button.clicked.connect(lambda: self._activate_nav(2))
+
         self.search_edit.textChanged.connect(self.device_list.filter)
+        self.device_filter_chips.filter_changed.connect(self.device_list.set_filter_mode)
+
         self.preview_add_button.clicked.connect(self._add_preview_combo_device)
-        self.copy_log_button.clicked.connect(
-            lambda: copy_text(self.log_edit.toPlainText())
-        )
+        self.fill_wall_button.clicked.connect(self.fill_preview_wall)
+        self.reconnect_failed_button.clicked.connect(self.reconnect_failed_tiles)
+
+        self.log_search_edit.textChanged.connect(self._on_log_search_changed)
+        self.log_filter_chips.filter_changed.connect(self._on_log_filter_changed)
+        self.export_log_button.clicked.connect(self.export_logs)
+        self.copy_log_button.clicked.connect(self._copy_logs)
         self.clear_log_button.clicked.connect(self.clear_logs)
-        self.credential_device_combo.currentIndexChanged.connect(
-            self._credential_device_changed
-        )
+
         self.device_list.device_selected.connect(self.show_device_details)
         self.device_list.add_requested.connect(self.add_device_to_wall)
         self.device_list.copy_requested.connect(self.copy_device)
@@ -458,16 +724,28 @@ class MainWindow(QMainWindow):
         self.device_inspector.copy_requested.connect(self.copy_device)
         self.device_inspector.add_requested.connect(self.add_device_to_wall)
         self.device_inspector.add_stream_requested.connect(self.add_stream_to_wall)
-        self.video_wall.log_message.connect(self.log)
+        self.device_inspector.scan_requested.connect(self.start_scan)
+        self.device_inspector.manual_add_requested.connect(self.add_manual_device)
+        self.device_inspector.feedback.connect(self.show_toast)
+
+        self.video_wall.log_message.connect(
+            lambda msg, level: self.log(msg, level=level, category="preview")
+        )
         self.video_wall.device_dropped.connect(self._device_dropped)
-        self.credentials_panel.credential_profile_changed.connect(
-            self.load_credential_profile
+        self.video_wall.wall_status_changed.connect(self._on_wall_status_changed)
+        self.video_wall.feedback.connect(self.show_toast)
+
+        self.credential_target_list.target_selected.connect(
+            self._on_credential_target_selected
         )
         self.credentials_panel.save_credentials_requested.connect(
             self.save_current_credentials
         )
         self.credentials_panel.test_connection_requested.connect(
             self.test_current_connection
+        )
+        self.credentials_panel.reset_credentials_requested.connect(
+            self.reset_current_credentials
         )
         self.credentials_panel.username_edit.textChanged.connect(
             self._cache_current_credentials
@@ -478,11 +756,49 @@ class MainWindow(QMainWindow):
         self.credentials_panel.remember_check.toggled.connect(
             self._cache_current_credentials
         )
-        for index, button in enumerate(self.nav_buttons):
-            button.clicked.connect(lambda _checked=False, index=index: self._activate_nav(index))
+
+        # Keyboard shortcuts
         QShortcut(QKeySequence.StandardKey.Copy, self).activated.connect(
             self.copy_selected_context
         )
+        for index in range(4):
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
+            shortcut.activated.connect(lambda idx=index: self._activate_nav(idx))
+        QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(self._shortcut_refresh)
+        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self._shortcut_search)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(
+            self._shortcut_escape
+        )
+
+    def _shortcut_refresh(self) -> None:
+        current = self.page_stack.currentIndex()
+        if current == 0:
+            self.start_scan()
+        elif current == 1:
+            self.reconnect_failed_tiles()
+
+    def _shortcut_search(self) -> None:
+        current = self.page_stack.currentIndex()
+        if current == 0:
+            self.search_edit.setFocus()
+            self.search_edit.selectAll()
+        elif current == 3:
+            self.log_search_edit.setFocus()
+            self.log_search_edit.selectAll()
+
+    def _shortcut_escape(self) -> None:
+        if self.page_stack.currentIndex() == 1:
+            if self.video_wall.exit_focus():
+                self.show_toast("已退出聚焦模式，恢复分屏布局", "info")
+
+    def show_toast(self, message: str, kind: str = "info") -> None:
+        self.toast.show_message(message, kind)
+        self.statusBar().showMessage(message)
+
+    def resizeEvent(self, event: object) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "toast"):
+            self.toast.reposition()
 
     def _restore_window_state(self) -> None:
         geometry = self.credential_store.settings.value("window/geometry")
@@ -493,26 +809,32 @@ class MainWindow(QMainWindow):
         if button:
             button.setChecked(True)
 
-    def _activate_nav(self, index: int) -> None:
+    def _activate_nav(self, index: int, *, animate: bool = True) -> None:
         titles = (
             ("设备发现", "扫描局域网并识别设备、通道与码流"),
-            ("实时预览", "多路 RTSP 预览与独立码流控制"),
-            ("凭据管理", "管理默认账号和设备专用账号"),
-            ("运行日志", "查看扫描、认证和预览运行记录"),
+            ("实时预览", "多路 RTSP 预览、自适应重连与独立码流控制"),
+            ("凭据管理", "管理全局默认账号与设备专用凭据覆盖"),
+            ("运行日志", "筛选、搜索并导出扫描、认证与预览事件"),
         )
+        index = max(0, min(index, len(titles) - 1))
+        previous = self.page_stack.currentIndex()
         self.page_stack.setCurrentIndex(index)
         self.page_title.setText(titles[index][0])
         self.page_subtitle.setText(titles[index][1])
-        for button_index, button in enumerate(self.nav_buttons):
-            button.setProperty("active", button_index == index)
-            button.style().unpolish(button)
-            button.style().polish(button)
+        self.sidebar.set_active(index, animate=(animate and self._allow_animations))
+
         is_discovery = index == 0
         self.scan_button.setVisible(is_discovery)
         self.stop_scan_button.setVisible(is_discovery)
         self.manual_button.setVisible(is_discovery)
         self.stop_all_button.setVisible(index == 1)
         self.auth_button.setVisible(index != 2)
+
+        if animate and self._allow_animations and previous != index:
+            page = self.page_stack.widget(index)
+            if page is not None:
+                self._animate_page_fade(page)
+
         if index == 0:
             self.device_list.setFocus()
         elif index == 1:
@@ -522,16 +844,141 @@ class MainWindow(QMainWindow):
         else:
             self.log_edit.setFocus()
 
-    def log(self, message: str) -> None:
-        timestamp = QTime.currentTime().toString("HH:mm:ss")
-        self.log_edit.append(f"{timestamp}  {message}")
-        self._log_entries += 1
-        self.log_count.setText(f"{self._log_entries} 条")
+    def _animate_page_fade(self, page: QWidget) -> None:
+        if self._page_anim is not None:
+            self._page_anim.stop()
+            self._page_anim = None
+        effect = QGraphicsOpacityEffect(page)
+        page.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(130)
+        anim.setStartValue(0.82)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _cleanup() -> None:
+            page.setGraphicsEffect(None)
+            self._page_anim = None
+
+        anim.finished.connect(_cleanup)
+        self._page_anim = anim
+        anim.start()
+
+    # ---------- Structured Logs ----------
+    def log(
+        self,
+        message: str,
+        *,
+        level: str | None = None,
+        category: str | None = None,
+    ) -> None:
+        entry = LogEntry(
+            timestamp=QTime.currentTime().toString("HH:mm:ss"),
+            level=(level or _infer_log_level(message)).upper(),
+            category=category or _infer_log_category(message),
+            message=message,
+        )
+        self._log_entries.append(entry)
+        self._render_logs()
+        self._update_sidebar_badges()
+
+    def _entry_matches_log_filter(self, entry: LogEntry) -> bool:
+        if self._log_filter_mode == "alert" and entry.level not in ("WARN", "ERR"):
+            return False
+        if self._log_filter_mode == "discovery" and entry.category not in (
+            "discovery",
+            "auth",
+        ):
+            return False
+        if self._log_filter_mode == "preview" and entry.category != "preview":
+            return False
+        if self._log_search_query:
+            haystack = f"{entry.timestamp} {entry.level} {entry.message}".lower()
+            if self._log_search_query not in haystack:
+                return False
+        return True
+
+    @staticmethod
+    def _format_log_html(entry: LogEntry) -> str:
+        level_colors = {
+            "INFO": ("#38bdf8", "INFO"),
+            "OK": ("#34d399", " OK "),
+            "WARN": ("#fbbf24", "WARN"),
+            "ERR": ("#f87171", "ERR "),
+        }
+        color, tag = level_colors.get(entry.level, ("#94a3b8", entry.level[:4]))
+        msg_color = "#fca5a5" if entry.level == "ERR" else "#fde68a" if entry.level == "WARN" else "#e2e8f0"
+        return (
+            f'<span style="color:#64748b;">{escape(entry.timestamp)}</span>  '
+            f'<span style="color:{color};font-weight:700;">[{escape(tag)}]</span>  '
+            f'<span style="color:{msg_color};">{escape(entry.message)}</span>'
+        )
+
+    def _render_logs(self) -> None:
+        matched = [
+            entry for entry in self._log_entries if self._entry_matches_log_filter(entry)
+        ]
+        html_lines = [self._format_log_html(entry) for entry in matched]
+        self.log_edit.setHtml("<br>".join(html_lines) if html_lines else "")
+        cursor = self.log_edit.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.log_edit.setTextCursor(cursor)
+        total = len(self._log_entries)
+        if len(matched) == total:
+            self.log_count.setText(f"{total} 条")
+        else:
+            self.log_count.setText(f"{len(matched)} / {total} 条")
+
+    def _on_log_search_changed(self, text: str) -> None:
+        self._log_search_query = text.strip().lower()
+        self._render_logs()
+
+    def _on_log_filter_changed(self, mode: str) -> None:
+        self._log_filter_mode = mode or "all"
+        self._render_logs()
+
+    def _copy_logs(self) -> None:
+        matched = [
+            entry for entry in self._log_entries if self._entry_matches_log_filter(entry)
+        ]
+        text = "\n".join(
+            f"{e.timestamp} [{e.level}] {e.message}" for e in matched
+        )
+        copy_text(text)
+        self.show_toast(f"已复制 {len(matched)} 条日志", "success")
+
+    def export_logs(self) -> None:
+        if not self._log_entries:
+            self.show_toast("当前没有可导出的日志", "warning")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出运行日志", "onvif-deck-runtime.log", "日志文件 (*.log *.txt)"
+        )
+        if not path:
+            return
+        text = "\n".join(
+            f"{e.timestamp} [{e.level}] [{e.category}] {e.message}"
+            for e in self._log_entries
+        )
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+            self.show_toast(f"日志已导出：{path}", "success")
+        except OSError as exc:
+            self.show_toast(f"导出失败：{exc}", "error")
 
     def clear_logs(self) -> None:
+        self._log_entries.clear()
         self.log_edit.clear()
-        self._log_entries = 0
         self.log_count.setText("0 条")
+        self._update_sidebar_badges()
+
+    # ---------- Discovery & Deduplication ----------
+    def _set_online_chip(self, text: str, state: str = "idle") -> None:
+        self.online_chip.setText(text)
+        self.online_chip.setProperty("state", state)
+        self.online_chip.style().unpolish(self.online_chip)
+        self.online_chip.style().polish(self.online_chip)
 
     def start_scan(self) -> None:
         if self._scan_thread and self._scan_thread.isRunning():
@@ -547,9 +994,16 @@ class MainWindow(QMainWindow):
             return
         self.scan_button.setEnabled(False)
         self.stop_scan_button.setEnabled(True)
-        self.online_chip.setText("扫描中…")
+        self._set_online_chip("扫描中…", "working")
+        self.scan_progress.start(5000)
         self.statusBar().showMessage("正在通过 WS-Discovery 扫描所有活动 IPv4 网卡…")
-        self.log("开始扫描局域网设备（5 秒）")
+        self.log("开始扫描局域网设备（5 秒）", level="INFO", category="discovery")
+
+        # Automatically retry previously failed/unread devices on re-scan.
+        for key in list(self.devices):
+            if key not in self.details:
+                self.query_device(key)
+
         worker = DiscoveryThread(5.0, self)
         self._scan_thread = worker
         worker.device_found.connect(self.add_discovered_device)
@@ -562,16 +1016,21 @@ class MainWindow(QMainWindow):
         if self._scan_thread:
             self._scan_thread.stop()
             self.stop_scan_button.setEnabled(False)
+            self.scan_progress.stop()
             self.statusBar().showMessage("正在停止扫描…")
 
     def _on_scan_error(self, message: str) -> None:
-        self.log(f"扫描失败：{message}")
-        self.statusBar().showMessage(f"扫描失败：{message}")
-        self.online_chip.setText("扫描失败")
+        self.scan_progress.stop()
+        self.log(f"扫描失败：{message}", level="ERR", category="discovery")
+        self._set_online_chip("扫描失败", "error")
+        self.show_toast(f"扫描失败：{message}", "error")
         self._reset_scan_buttons()
 
     def _on_scan_complete(self, count: int) -> None:
-        self.log(f"扫描完成，本轮收到 {count} 个设备响应")
+        self.scan_progress.finish()
+        self.log(
+            f"扫描完成，本轮收到 {count} 个设备响应", level="OK", category="discovery"
+        )
         self.statusBar().showMessage(f"扫描完成，共发现 {len(self.devices)} 个设备")
         self._reset_scan_buttons()
         self._update_summary()
@@ -581,41 +1040,107 @@ class MainWindow(QMainWindow):
         self.stop_scan_button.setEnabled(False)
         self._scan_thread = None
 
-    def add_discovered_device(self, device: DiscoveredDevice) -> None:
-        key = device.endpoint or device.device_service_url
-        if key in self.devices:
-            return
-        self.devices[key] = device
-        self.device_list.add_device(key, device)
+    def _merge_discovered_device(
+        self, existing_key: str, incoming: DiscoveredDevice
+    ) -> None:
+        existing = self.devices[existing_key]
+        merged_xaddrs = list(dict.fromkeys([*existing.xaddrs, *incoming.xaddrs]))
+        merged_scopes = list(dict.fromkeys([*existing.scopes, *incoming.scopes]))
+        merged_types = list(dict.fromkeys([*existing.types, *incoming.types]))
+        merged = DiscoveredDevice(
+            endpoint=existing.endpoint,
+            xaddrs=merged_xaddrs,
+            scopes=merged_scopes,
+            types=merged_types,
+            remote_address=existing.remote_address or incoming.remote_address,
+        )
+        self.devices[existing_key] = merged
+        card = self.device_list.cards.get(existing_key)
+        if card:
+            card.update_discovery(merged)
+        label = f"{merged.display_name}  ·  {merged.host}"
+        combo_idx = self.preview_device_combo.findData(existing_key)
+        if combo_idx >= 0:
+            self.preview_device_combo.setItemText(combo_idx, label)
+        self.credential_target_list.upsert_device(
+            existing_key,
+            merged,
+            has_custom=self.credential_store.has_custom_binding(existing_key),
+        )
+        if self.device_list.selected_key() == existing_key:
+            self.show_device_details(existing_key)
+        if existing_key not in self.details:
+            self.query_device(existing_key)
+
+    def add_discovered_device(self, device: DiscoveredDevice) -> str:
+        raw_key = device.endpoint or device.device_service_url
+        svc_key = device.service_key
+        if raw_key in self.devices:
+            self._merge_discovered_device(raw_key, device)
+            return raw_key
+        if svc_key and svc_key in self._service_index:
+            canonical_key = self._service_index[svc_key]
+            self._merge_discovered_device(canonical_key, device)
+            self.log(
+                f"已合并重复设备：{device.host}（复用现有记录）",
+                level="INFO",
+                category="discovery",
+            )
+            return canonical_key
+
+        self.devices[raw_key] = device
+        if svc_key:
+            self._service_index[svc_key] = raw_key
+        self.device_list.add_device(raw_key, device)
         label = f"{device.display_name}  ·  {device.host}"
-        self.preview_device_combo.addItem(label, key)
-        self.credential_device_combo.addItem(label, key)
-        self.log(f"发现设备：{device.host} → {device.device_service_url}")
+        self.preview_device_combo.addItem(label, raw_key)
+        self.credential_target_list.upsert_device(
+            raw_key,
+            device,
+            has_custom=self.credential_store.has_custom_binding(raw_key),
+        )
+        self.log(
+            f"发现设备：{device.host} → {device.device_service_url}",
+            level="INFO",
+            category="discovery",
+        )
         self._update_summary()
-        self.query_device(key)
+        self.query_device(raw_key)
+        return raw_key
 
     def add_manual_device(self) -> None:
-        raw, accepted = QInputDialog.getText(
-            self,
-            "手动添加设备",
-            "输入摄像头 IP、IP:端口或完整 Device Service URL：",
-            text="192.168.1.100",
+        dialog = ManualDeviceDialog(self)
+        if dialog.exec() != ManualDeviceDialog.DialogCode.Accepted:
+            return
+        url, host, alias, username, password = dialog.values()
+        if not url or not host:
+            return
+        scopes = (
+            [f"onvif://www.onvif.org/name/{alias.replace(' ', '%20')}"] if alias else []
         )
-        raw = raw.strip()
-        if not accepted or not raw:
-            return
-        url = raw if "://" in raw else f"http://{raw}"
-        parsed = urlsplit(url)
-        if not parsed.hostname:
-            QMessageBox.warning(self, "地址无效", "无法识别该 IP 或 URL。")
-            return
-        if parsed.path in ("", "/"):
-            url = url.rstrip("/") + "/onvif/device_service"
         device = DiscoveredDevice(
-            endpoint=url, xaddrs=[url], remote_address=parsed.hostname
+            endpoint=url, xaddrs=[url], scopes=scopes, remote_address=host
         )
-        self.add_discovered_device(device)
-        self.device_list.select_key(device.endpoint)
+        key = self.add_discovered_device(device)
+        if username:
+            store_id = self.credential_store.device_profile_id(key)
+            cred = Credential(
+                profile_id=store_id,
+                label="当前设备专用账号",
+                username=username,
+                password=password,
+                remember=True,
+            )
+            self.session_credentials[store_id] = cred
+            try:
+                self.credential_store.save(cred)
+                self.credential_store.bind_device(key, store_id)
+            except CredentialStoreError as exc:
+                self.log(f"专用凭据仅在本次会话生效：{exc}", level="WARN", category="auth")
+            self.credential_target_list.set_device_custom(key, True)
+            self.query_device(key)
+        self.device_list.select_key(key)
+        self.show_toast(f"已添加摄像头：{host}", "success")
 
     def query_device(self, key: str) -> None:
         if not key or key not in self.devices:
@@ -624,8 +1149,9 @@ class MainWindow(QMainWindow):
         if running and running.isRunning():
             return
         device = self.devices[key]
-        card = self.device_list.cards[key]
-        card.set_status("正在认证并读取…")
+        card = self.device_list.cards.get(key)
+        if card:
+            card.set_status("正在认证并读取…", working=True)
         credential = self.credentials_for_device(key)
         worker = DeviceQueryThread(
             device, credential.username, credential.password, self
@@ -633,9 +1159,9 @@ class MainWindow(QMainWindow):
         self._query_threads[key] = worker
         worker.query_complete.connect(self._on_query_complete)
         worker.query_error.connect(self._on_query_error)
-        worker.finished.connect(lambda key=key: self._cleanup_query(key))
+        worker.finished.connect(lambda k=key: self._cleanup_query(k))
         worker.start()
-        self.log(f"读取设备：{device.host}")
+        self.log(f"读取设备：{device.host}", level="INFO", category="discovery")
 
     def _cleanup_query(self, key: str) -> None:
         worker = self._query_threads.pop(key, None)
@@ -643,12 +1169,20 @@ class MainWindow(QMainWindow):
             worker.deleteLater()
 
     def _on_query_complete(self, details: DeviceDetails) -> None:
-        key = details.discovery.endpoint or details.discovery.device_service_url
+        raw_key = details.discovery.endpoint or details.discovery.device_service_url
+        key = raw_key if raw_key in self.devices else self._service_index.get(
+            details.discovery.service_key, raw_key
+        )
         self.details[key] = details
         card = self.device_list.cards.get(key)
         if card:
             card.set_details(details)
-        self.log(f"读取成功：{details.discovery.host}，{len(details.streams)} 路码流")
+        self.device_list.apply_filters()
+        self.log(
+            f"读取成功：{details.discovery.host}（{details.media_protocol}，{len(details.streams)} 路码流）",
+            level="OK",
+            category="discovery",
+        )
         if self.device_list.selected_key() == key:
             self.show_device_details(key)
         self._update_summary()
@@ -657,11 +1191,17 @@ class MainWindow(QMainWindow):
             self.add_device_to_wall(key)
 
     def _on_query_error(self, device: DiscoveredDevice, message: str) -> None:
-        key = device.endpoint or device.device_service_url
+        raw_key = device.endpoint or device.device_service_url
+        key = raw_key if raw_key in self.devices else self._service_index.get(
+            device.service_key, raw_key
+        )
         card = self.device_list.cards.get(key)
         if card:
             card.set_status("读取失败", error=True)
-        self.log(f"读取失败：{device.host}：{message}")
+        self.device_list.apply_filters()
+        self.log(
+            f"读取失败：{device.host}：{message}", level="ERR", category="discovery"
+        )
         self.statusBar().showMessage(f"读取失败：{message}")
         self._update_summary()
 
@@ -674,18 +1214,19 @@ class MainWindow(QMainWindow):
             )
             self.device_inspector.set_device(key, device, self.details.get(key))
 
+    # ---------- Preview Wall ----------
     def _add_preview_combo_device(self) -> None:
         self.add_device_to_wall(str(self.preview_device_combo.currentData() or ""))
 
     def add_device_to_wall(self, key: str) -> None:
         if not key:
-            self.statusBar().showMessage("请先选择一台设备")
+            self.show_toast("请先选择一台摄像头设备", "warning")
             return
         details = self.details.get(key)
         if not details:
             self._pending_preview.add(key)
             self.query_device(key)
-            self.statusBar().showMessage("正在读取设备，完成后将自动加入预览…")
+            self.show_toast("正在读取设备信息，完成后将自动加入预览…", "info")
             return
         credential = self.credentials_for_device(key)
         if not self.video_wall.add_device(
@@ -698,7 +1239,9 @@ class MainWindow(QMainWindow):
             )
             return
         self.stop_all_button.setEnabled(True)
-        self.log(f"加入预览：{details.discovery.host}")
+        self.log(
+            f"加入预览：{details.discovery.host}", level="INFO", category="preview"
+        )
         self._activate_nav(1)
 
     def add_stream_to_wall(self, stream: StreamProfile) -> None:
@@ -718,6 +1261,24 @@ class MainWindow(QMainWindow):
             return
         self.stop_all_button.setEnabled(True)
         self._activate_nav(1)
+
+    def fill_preview_wall(self) -> None:
+        added = self.video_wall.fill_available_devices(
+            self.devices, self.details, self.credentials_for_device
+        )
+        if added > 0:
+            self.stop_all_button.setEnabled(True)
+            self.show_toast(f"已自动填入 {added} 台设备", "success")
+            self.log(f"一键填入预览墙：{added} 台设备", level="OK", category="preview")
+        else:
+            self.show_toast("没有可填入的新设备，或当前分屏已满", "info")
+
+    def reconnect_failed_tiles(self) -> None:
+        count = self.video_wall.reconnect_failed()
+        if count > 0:
+            self.show_toast(f"正在重试 {count} 个异常画面…", "info")
+        else:
+            self.show_toast("当前没有异常预览画面", "info")
 
     def _device_dropped(self, key: str, tile: VideoTile) -> None:
         details = self.details.get(key)
@@ -739,26 +1300,55 @@ class MainWindow(QMainWindow):
         self.video_wall.set_mode(count)
         self.credential_store.settings.setValue("preview/grid_mode", count)
         self.credential_store.settings.sync()
-        self.log(f"切换为 {count} 画面布局")
+        self.log(f"切换为 {count} 画面布局", level="INFO", category="preview")
 
     def stop_all_previews(self) -> None:
         self.video_wall.stop_all()
         self.stop_all_button.setEnabled(False)
-        self.log("已停止全部预览")
+        self.log("已停止全部预览", level="INFO", category="preview")
+        self.show_toast("已停止全部预览画面", "info")
 
-    def _credential_device_changed(self) -> None:
-        key = str(self.credential_device_combo.currentData() or "")
-        device = self.devices.get(key)
-        profile_id = self.credential_store.device_profile_id(key) if key else ""
-        self.credentials_panel.set_context(
-            key,
-            device,
-            bool(profile_id and self.credential_store.has_profile(profile_id)),
-        )
-        bound = self.credential_store.profile_for_device(key) if key else DEFAULT_PROFILE
-        ui_profile = f"device:{key}" if key and bound != DEFAULT_PROFILE else DEFAULT_PROFILE
-        self.credentials_panel.select_profile(ui_profile)
-        self.load_credential_profile(ui_profile)
+    def _on_wall_status_changed(
+        self, active: int, failed: int, visible: int
+    ) -> None:
+        self.wall_status_chip.setText(f"{active} / {visible} 画面运行中")
+        self.reconnect_failed_button.setEnabled(failed > 0)
+        has_any = any(tile.details is not None for tile in self.video_wall.tiles)
+        self.stop_all_button.setEnabled(has_any)
+        self._update_sidebar_badges(active_streams=active)
+
+    # ---------- Unified Two-Column Credentials ----------
+    def _on_credential_target_selected(self, target_key: str) -> None:
+        if target_key == DEFAULT_PROFILE or target_key not in self.devices:
+            self.credentials_panel.set_context(DEFAULT_PROFILE, None, False)
+            default = self.session_credentials.get(DEFAULT_PROFILE)
+            if default is None:
+                default = self.credential_store.load(DEFAULT_PROFILE)
+                self.session_credentials[DEFAULT_PROFILE] = default
+            self.credentials_panel.set_credential(default)
+            return
+
+        device = self.devices[target_key]
+        has_custom = self.credential_store.has_custom_binding(target_key)
+        self.credentials_panel.set_context(target_key, device, has_custom)
+        store_id = self.credential_store.device_profile_id(target_key)
+        if has_custom:
+            cred = self.session_credentials.get(store_id)
+            if cred is None:
+                cred = self.credential_store.load(store_id)
+                self.session_credentials[store_id] = cred
+        else:
+            default = self.session_credentials.get(DEFAULT_PROFILE) or self.credential_store.load(
+                DEFAULT_PROFILE
+            )
+            cred = self.session_credentials.get(store_id) or Credential(
+                profile_id=store_id,
+                label="当前设备专用账号",
+                username=default.username,
+                password=default.password,
+                remember=default.remember,
+            )
+        self.credentials_panel.set_credential(cred)
 
     def _ui_profile_to_store_id(self, ui_profile_id: str) -> str:
         if ui_profile_id.startswith("device:"):
@@ -766,27 +1356,13 @@ class MainWindow(QMainWindow):
             return self.credential_store.device_profile_id(key)
         return DEFAULT_PROFILE
 
-    def load_credential_profile(self, ui_profile_id: str) -> None:
-        store_id = self._ui_profile_to_store_id(ui_profile_id)
-        credential = self.session_credentials.get(store_id)
-        if credential is None:
-            credential = self.credential_store.load(store_id)
-            if store_id != DEFAULT_PROFILE and not credential.username:
-                default = self.session_credentials.get(DEFAULT_PROFILE)
-                if default:
-                    credential.username = default.username
-                    credential.password = default.password
-                    credential.remember = default.remember
-            self.session_credentials[store_id] = credential
-        self.credentials_panel.set_credential(credential)
-
     def _cache_current_credentials(self, _value: object = None) -> None:
-        store_id = self._ui_profile_to_store_id(
-            self.credentials_panel.current_profile_id()
-        )
-        self.session_credentials[store_id] = self.credentials_panel.current_credential(
-            store_id
-        )
+        ui_profile_id = self.credentials_panel.current_profile_id()
+        store_id = self._ui_profile_to_store_id(ui_profile_id)
+        if store_id == DEFAULT_PROFILE:
+            self.session_credentials[store_id] = self.credentials_panel.current_credential(
+                store_id
+            )
         inspector_key = self.device_inspector.device_key
         if inspector_key:
             credential = self.credentials_for_device(inspector_key)
@@ -794,32 +1370,76 @@ class MainWindow(QMainWindow):
                 credential.username, credential.password
             )
 
-    def save_current_credentials(self, silent: bool = False) -> None:
+    def save_current_credentials(self) -> None:
         ui_profile_id = self.credentials_panel.current_profile_id()
         store_id = self._ui_profile_to_store_id(ui_profile_id)
         credential = self.credentials_panel.current_credential(store_id)
         try:
             self.credential_store.save(credential)
         except CredentialStoreError as exc:
-            if not silent:
-                QMessageBox.warning(self, "凭据未保存", str(exc))
+            QMessageBox.warning(self, "凭据未保存", str(exc))
             return
         self.session_credentials[store_id] = credential
         key = self.credentials_panel.device_key
         if key:
             self.credential_store.bind_device(key, store_id)
+            self.credential_target_list.set_device_custom(key, True)
+            self.credentials_panel.set_context(key, self.devices.get(key), True)
             resolved = self.credentials_for_device(key)
             self.video_wall.update_credentials(
-                key, resolved.username, resolved.password
+                key, resolved.username, resolved.password, restart_if_failed=True
             )
             if self.device_inspector.device_key == key:
                 self.device_inspector.set_credentials(
                     resolved.username, resolved.password
                 )
-        self.log(f"凭据已安全保存：{credential.label}")
-        self._credential_device_changed()
-        if not silent:
-            self.statusBar().showMessage("凭据已保存到系统钥匙串")
+            self.log(
+                f"已保存设备专用凭据：{self.devices[key].host}",
+                level="OK",
+                category="auth",
+            )
+            self.show_toast("设备专用凭据已安全保存", "success")
+        else:
+            for dev_key in self.devices:
+                if not self.credential_store.has_custom_binding(dev_key):
+                    self.video_wall.update_credentials(
+                        dev_key,
+                        credential.username,
+                        credential.password,
+                        restart_if_failed=True,
+                    )
+            inspector_key = self.device_inspector.device_key
+            if inspector_key:
+                resolved = self.credentials_for_device(inspector_key)
+                self.device_inspector.set_credentials(
+                    resolved.username, resolved.password
+                )
+            self.log("已安全保存全局默认凭据", level="OK", category="auth")
+            self.show_toast("全局默认凭据已保存到系统钥匙串", "success")
+
+    def reset_current_credentials(self) -> None:
+        key = self.credentials_panel.device_key
+        if not key:
+            return
+        store_id = self.credential_store.device_profile_id(key)
+        self.credential_store.clear_device_credential(key)
+        self.session_credentials.pop(store_id, None)
+        self.credential_target_list.set_device_custom(key, False)
+        self._on_credential_target_selected(key)
+        resolved = self.credentials_for_device(key)
+        self.video_wall.update_credentials(
+            key, resolved.username, resolved.password, restart_if_failed=True
+        )
+        if self.device_inspector.device_key == key:
+            self.device_inspector.set_credentials(
+                resolved.username, resolved.password
+            )
+        self.log(
+            f"已恢复设备使用默认账号：{self.devices[key].host}",
+            level="OK",
+            category="auth",
+        )
+        self.show_toast("已恢复使用全局默认账号", "success")
 
     def credentials_for_device(self, key: str) -> Credential:
         store_id = self.credential_store.profile_for_device(key)
@@ -827,25 +1447,39 @@ class MainWindow(QMainWindow):
         if credential is None:
             credential = self.credential_store.load(store_id)
             self.session_credentials[store_id] = credential
-        ui_store_id = self._ui_profile_to_store_id(
-            self.credentials_panel.current_profile_id()
-        )
-        if store_id == DEFAULT_PROFILE and ui_store_id == DEFAULT_PROFILE:
+        if store_id == DEFAULT_PROFILE:
             return self.session_credentials.get(DEFAULT_PROFILE, credential)
-        if self.credentials_panel.device_key == key and ui_store_id == store_id:
-            return self.credentials_panel.current_credential(store_id)
         return credential
 
     def test_current_connection(self) -> None:
         key = self.credentials_panel.device_key
         if not key:
-            QMessageBox.information(
-                self, "请选择设备", "请从页面顶部选择一台摄像头。"
-            )
+            self.show_toast("请先从左侧选择一台摄像头", "warning")
             return
-        self.query_device(key)
-        self.statusBar().showMessage("正在使用当前凭据测试连接…")
+        store_id = self.credential_store.device_profile_id(key)
+        temp_cred = self.credentials_panel.current_credential(store_id)
+        if not self.credential_store.has_custom_binding(key) and temp_cred.username:
+            self.session_credentials[store_id] = temp_cred
+        device = self.devices.get(key)
+        if device is None:
+            return
+        running = self._query_threads.get(key)
+        if running and running.isRunning():
+            return
+        card = self.device_list.cards.get(key)
+        if card:
+            card.set_status("正在测试连接…", working=True)
+        worker = DeviceQueryThread(
+            device, temp_cred.username, temp_cred.password, self
+        )
+        self._query_threads[key] = worker
+        worker.query_complete.connect(self._on_query_complete)
+        worker.query_error.connect(self._on_query_error)
+        worker.finished.connect(lambda k=key: self._cleanup_query(k))
+        worker.start()
+        self.show_toast(f"正在使用当前输入凭据测试 {device.host}…", "info")
 
+    # ---------- Copy & Summary ----------
     def copy_device(self, key: str) -> None:
         details = self.details.get(key)
         if details:
@@ -853,7 +1487,7 @@ class MainWindow(QMainWindow):
             copy_text(
                 device_text(details, credential.username, credential.password)
             )
-            self.statusBar().showMessage("设备及码流信息已复制（RTSP URL 含凭据）")
+            self.show_toast("设备及码流信息已复制（RTSP URL 含凭据）", "success")
             return
         device = self.devices.get(key)
         if device:
@@ -862,7 +1496,7 @@ class MainWindow(QMainWindow):
                 f"IP 地址: {device.host}\n"
                 f"设备服务: {device.device_service_url}"
             )
-            self.statusBar().showMessage("设备信息已复制")
+            self.show_toast("设备基础信息已复制", "success")
 
     def copy_selected_context(self) -> None:
         focused = self.focusWidget()
@@ -873,6 +1507,23 @@ class MainWindow(QMainWindow):
         if key:
             self.copy_device(key)
 
+    def _update_sidebar_badges(self, *, active_streams: int | None = None) -> None:
+        device_count = len(self.devices)
+        self.sidebar.set_badge(
+            0, str(device_count) if device_count else "", "neutral"
+        )
+        if active_streams is None:
+            active_streams = sum(
+                1 for tile in self.video_wall.visible_tiles() if tile.is_active()
+            )
+        self.sidebar.set_badge(
+            1, str(active_streams) if active_streams else "", "active"
+        )
+        alert_count = sum(
+            1 for entry in self._log_entries if entry.level in ("WARN", "ERR")
+        )
+        self.sidebar.set_badge(3, str(alert_count) if alert_count else "", "error")
+
     def _update_summary(self) -> None:
         device_count = len(self.devices)
         read_count = len(self.details)
@@ -881,23 +1532,32 @@ class MainWindow(QMainWindow):
         self.stream_chip.setText(f"{stream_count} 路码流")
         self.device_title.setText(f"已发现设备 ({device_count})")
         if self._scan_thread and self._scan_thread.isRunning():
-            self.online_chip.setText("扫描中…")
+            self._set_online_chip("扫描中…", "working")
         elif not device_count:
-            self.online_chip.setText("等待扫描")
+            self._set_online_chip("等待扫描", "idle")
         elif read_count == device_count:
-            self.online_chip.setText("全部已读取")
+            self._set_online_chip("全部已读取", "online")
         else:
-            self.online_chip.setText(f"{read_count}/{device_count} 已读取")
+            self._set_online_chip(f"{read_count}/{device_count} 已读取", "working")
+        self._update_sidebar_badges()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.credential_store.settings.setValue("window/geometry", self.saveGeometry())
         self.credential_store.settings.sync()
         if self._scan_thread and self._scan_thread.isRunning():
             self._scan_thread.stop()
-            self._scan_thread.wait(1000)
-        self.video_wall.shutdown()
+            self._scan_thread.wait(1200)
         for worker in list(self._query_threads.values()):
-            if worker.isRunning() and not worker.wait(700):
-                worker.terminate()
-                worker.wait(300)
+            worker.stop()
+            for signal_name in ("query_complete", "query_error"):
+                sig = getattr(worker, signal_name, None)
+                if sig is not None:
+                    try:
+                        sig.disconnect()
+                    except RuntimeError:
+                        pass
+        for worker in list(self._query_threads.values()):
+            if worker.isRunning():
+                worker.wait(1800)
+        self.video_wall.shutdown()
         event.accept()

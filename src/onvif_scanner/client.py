@@ -4,7 +4,9 @@ import base64
 import hashlib
 import os
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from html import escape
+from threading import Event
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree as ET
 
@@ -47,6 +49,15 @@ BASE64_NONCE_TYPE = (
     "http://docs.oasis-open.org/wss/2004/01/"
     "oasis-200401-wss-soap-message-security-1.0#Base64Binary"
 )
+AUTH_FAULT_KEYWORDS = (
+    "notauthorized",
+    "unauthorized",
+    "ter:notauthorized",
+    "failedauthentication",
+    "failedcheck",
+    "securitytoken",
+    "sender not authorized",
+)
 
 
 class OnvifError(RuntimeError):
@@ -54,6 +65,10 @@ class OnvifError(RuntimeError):
 
 
 class OnvifAuthenticationError(OnvifError):
+    pass
+
+
+class OnvifCancelledError(OnvifError):
     pass
 
 
@@ -65,20 +80,24 @@ class OnvifClient:
         password: str = "",
         timeout: float = 6.0,
         verify_tls: bool = False,
+        cancel_event: Event | None = None,
     ) -> None:
         self.device_service_url = device_service_url
         self.username = username
         self.password = password
         self.timeout = timeout
+        self._request_timeout = (min(3.5, timeout), timeout)
         self.verify_tls = verify_tls
+        self.cancel_event = cancel_event
         self.clock_offset = timedelta(0)
+        self._clock_synced_from_utc = False
+        self._last_http_date = ""
+        self._http_auth_mode: str | None = None
         self.media_service_url = ""
         self.media_namespace = MEDIA_NS
         self.media1_fallback_url = ""
         self.session = requests.Session()
         self.session.verify = verify_tls
-        if username:
-            self.session.auth = HTTPDigestAuth(username, password)
 
     def close(self) -> None:
         self.session.close()
@@ -88,6 +107,19 @@ class OnvifClient:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+    def _check_cancelled(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise OnvifCancelledError("设备读取已取消")
+
+    def _build_http_auth(self) -> HTTPBasicAuth | HTTPDigestAuth | None:
+        if not self.username:
+            return None
+        if self._http_auth_mode == "digest":
+            return HTTPDigestAuth(self.username, self.password)
+        if self._http_auth_mode == "basic":
+            return HTTPBasicAuth(self.username, self.password)
+        return None
 
     def _security_header(self) -> str:
         if not self.username:
@@ -121,6 +153,22 @@ class OnvifClient:
  <s:Body>{body}</s:Body>
 </s:Envelope>""".encode()
 
+    def _sync_clock_from_http_date(self, date_header: str) -> bool:
+        if not date_header:
+            return False
+        try:
+            server_time = parsedate_to_datetime(date_header)
+        except (TypeError, ValueError):
+            return False
+        if server_time.tzinfo is None:
+            server_time = server_time.replace(tzinfo=timezone.utc)
+        else:
+            server_time = server_time.astimezone(timezone.utc)
+        new_offset = server_time - datetime.now(timezone.utc)
+        changed = abs((new_offset - self.clock_offset).total_seconds()) > 30.0
+        self.clock_offset = new_offset
+        return changed
+
     def _post(
         self,
         url: str,
@@ -128,37 +176,59 @@ class OnvifClient:
         body: str,
         *,
         authenticated: bool = True,
+        _retry_clock: bool = True,
     ) -> ET.Element:
+        self._check_cancelled()
         headers = {
             "Content-Type": f'application/soap+xml; charset=utf-8; action="{action}"',
             "SOAPAction": f'"{action}"',
-            "User-Agent": "ONVIF-Camera-Scanner/0.1",
+            "User-Agent": "ONVIF-Deck/1.2.0",
         }
         try:
+            auth_handler = self._build_http_auth() if authenticated else None
             response = self.session.post(
                 url,
                 data=self._envelope(body, authenticated),
                 headers=headers,
-                timeout=self.timeout,
+                timeout=self._request_timeout,
+                auth=auth_handler,
             )
+            self._last_http_date = response.headers.get("Date", "")
             challenge = response.headers.get("WWW-Authenticate", "").lower()
-            if (
-                response.status_code == 401
-                and self.username
-                and "basic" in challenge
-                and "digest" not in challenge
-            ):
-                response = self.session.post(
-                    url,
-                    data=self._envelope(body, authenticated),
-                    headers=headers,
-                    timeout=self.timeout,
-                    auth=HTTPBasicAuth(self.username, self.password),
-                )
+            if response.status_code == 401 and authenticated and self.username:
+                self._check_cancelled()
+                retry_auth: HTTPBasicAuth | HTTPDigestAuth | None = None
+                if "digest" in challenge:
+                    self._http_auth_mode = "digest"
+                    retry_auth = HTTPDigestAuth(self.username, self.password)
+                elif "basic" in challenge:
+                    self._http_auth_mode = "basic"
+                    retry_auth = HTTPBasicAuth(self.username, self.password)
+                if retry_auth is not None:
+                    # Generate a brand-new SOAP envelope so WS-Security Nonce is never replayed.
+                    response = self.session.post(
+                        url,
+                        data=self._envelope(body, authenticated=True),
+                        headers=headers,
+                        timeout=self._request_timeout,
+                        auth=retry_auth,
+                    )
+                    self._last_http_date = response.headers.get("Date", "") or self._last_http_date
+        except OnvifCancelledError:
+            raise
         except requests.RequestException as exc:
             raise OnvifError(f"连接失败：{exc}") from exc
 
         if response.status_code in (401, 403):
+            if (
+                authenticated
+                and _retry_clock
+                and not self._clock_synced_from_utc
+                and self._sync_clock_from_http_date(self._last_http_date)
+            ):
+                return self._post(
+                    url, action, body, authenticated=authenticated, _retry_clock=False
+                )
             raise OnvifAuthenticationError(
                 "认证失败，请检查用户名、密码或摄像头 ONVIF 用户权限"
             )
@@ -178,10 +248,20 @@ class OnvifClient:
                 " / ".join(part for part in (code, reason) if part) or "未知 SOAP Fault"
             )
             lowered = message.lower()
-            if any(
-                key in lowered
-                for key in ("notauthorized", "unauthorized", "ter:notauthorized")
-            ):
+            if any(key in lowered for key in AUTH_FAULT_KEYWORDS):
+                if (
+                    authenticated
+                    and _retry_clock
+                    and not self._clock_synced_from_utc
+                    and self._sync_clock_from_http_date(self._last_http_date)
+                ):
+                    return self._post(
+                        url,
+                        action,
+                        body,
+                        authenticated=authenticated,
+                        _retry_clock=False,
+                    )
                 raise OnvifAuthenticationError(f"认证失败：{message}")
             raise OnvifError(f"ONVIF 错误：{message}")
         if not response.ok:
@@ -215,6 +295,7 @@ class OnvifClient:
             return candidate
 
     def synchronize_clock(self) -> None:
+        self._last_http_date = ""
         try:
             root = self._post(
                 self.device_service_url,
@@ -222,10 +303,14 @@ class OnvifClient:
                 "<tds:GetSystemDateAndTime/>",
                 authenticated=False,
             )
+        except OnvifCancelledError:
+            raise
         except OnvifError:
+            self._sync_clock_from_http_date(self._last_http_date)
             return
         utc_block = first_descendant(root, "UTCDateTime")
         if utc_block is None:
+            self._sync_clock_from_http_date(self._last_http_date)
             return
         date = child(utc_block, "Date")
         clock = child(utc_block, "Time")
@@ -240,8 +325,10 @@ class OnvifClient:
                 tzinfo=timezone.utc,
             )
         except ValueError:
+            self._sync_clock_from_http_date(self._last_http_date)
             return
         self.clock_offset = device_time - datetime.now(timezone.utc)
+        self._clock_synced_from_utc = True
 
     def get_device_information(self) -> DeviceInformation:
         root = self._post(
@@ -312,7 +399,7 @@ class OnvifClient:
             else "<trt:GetProfiles/>"
         )
         root = self._post(media_url, f"{namespace}/GetProfiles", body)
-        profiles: list[StreamProfile] = []
+        parsed: list[tuple[bool, bool, StreamProfile]] = []
         for node in descendants(root, "Profiles"):
             token = node.attrib.get("token", "")
             if not token:
@@ -326,22 +413,32 @@ class OnvifClient:
                 encoder = child(node, "VideoEncoderConfiguration")
             resolution = child(encoder, "Resolution")
             rate_control = child(encoder, "RateControl")
-            profiles.append(
-                StreamProfile(
-                    token=token,
-                    profile_name=child_text(node, "Name") or token,
-                    source_token=child_text(source, "SourceToken"),
-                    source_config_name=child_text(source, "Name"),
-                    encoder_name=child_text(encoder, "Name"),
-                    encoding=child_text(encoder, "Encoding"),
-                    width=safe_int(child_text(resolution, "Width")),
-                    height=safe_int(child_text(resolution, "Height")),
-                    frame_rate=safe_float(child_text(rate_control, "FrameRateLimit")),
-                    bitrate_kbps=safe_int(child_text(rate_control, "BitrateLimit")),
-                )
+            encoding = child_text(encoder, "Encoding") or (
+                encoder.attrib.get("Encoding", "") if encoder is not None else ""
             )
-        if not profiles:
+            profile = StreamProfile(
+                token=token,
+                profile_name=child_text(node, "Name") or token,
+                source_token=child_text(source, "SourceToken"),
+                source_config_name=child_text(source, "Name"),
+                encoder_name=child_text(encoder, "Name"),
+                encoding=encoding,
+                width=safe_int(child_text(resolution, "Width")),
+                height=safe_int(child_text(resolution, "Height")),
+                frame_rate=safe_float(child_text(rate_control, "FrameRateLimit")),
+                bitrate_kbps=safe_int(child_text(rate_control, "BitrateLimit")),
+            )
+            parsed.append((encoder is not None, source is not None, profile))
+        if not parsed:
             raise OnvifError("Media 服务没有返回任何视频 Profile")
+        if any(has_encoder for has_encoder, _, _ in parsed):
+            profiles = [
+                profile
+                for has_encoder, has_source, profile in parsed
+                if has_encoder or has_source
+            ]
+        else:
+            profiles = [profile for _, _, profile in parsed]
         return profiles
 
     def get_stream_uri(self, profile_token: str, media_url: str | None = None) -> str:
@@ -372,28 +469,61 @@ class OnvifClient:
             raise OnvifError("设备没有为该 Profile 返回 RTSP URI")
         return self._normalize_advertised_url(uri)
 
-    def read_details(self, discovery: DiscoveredDevice) -> DeviceDetails:
+    def _populate_stream_uris(
+        self, streams: list[StreamProfile], media_url: str
+    ) -> None:
+        for stream in streams:
+            self._check_cancelled()
+            try:
+                stream.rtsp_uri = self.get_stream_uri(stream.token, media_url)
+            except OnvifCancelledError:
+                raise
+            except OnvifError as exc:
+                stream.error = str(exc)
+
+    def read_details(
+        self,
+        discovery: DiscoveredDevice,
+        cancel_event: Event | None = None,
+    ) -> DeviceDetails:
+        if cancel_event is not None:
+            self.cancel_event = cancel_event
+        self._check_cancelled()
         self.synchronize_clock()
         information = self.get_device_information()
         media_url = self.get_media_service_url()
+        media_protocol = "Media2" if self.media_namespace == MEDIA2_NS else "Media1"
         try:
             streams = self.get_profiles(media_url)
+            self._populate_stream_uris(streams, media_url)
+        except OnvifCancelledError:
+            raise
         except OnvifError:
             if self.media_namespace != MEDIA2_NS or not self.media1_fallback_url:
                 raise
             self.media_namespace = MEDIA_NS
             self.media_service_url = self.media1_fallback_url
             media_url = self.media1_fallback_url
+            media_protocol = "Media1"
             streams = self.get_profiles(media_url)
-        for stream in streams:
-            try:
-                stream.rtsp_uri = self.get_stream_uri(stream.token, media_url)
-            except OnvifError as exc:
-                stream.error = str(exc)
+            self._populate_stream_uris(streams, media_url)
+        else:
+            if (
+                self.media_namespace == MEDIA2_NS
+                and self.media1_fallback_url
+                and not any(stream.rtsp_uri for stream in streams)
+            ):
+                self.media_namespace = MEDIA_NS
+                self.media_service_url = self.media1_fallback_url
+                media_url = self.media1_fallback_url
+                media_protocol = "Media1"
+                streams = self.get_profiles(media_url)
+                self._populate_stream_uris(streams, media_url)
         classify_streams(streams)
         return DeviceDetails(
             discovery=discovery,
             information=information,
             streams=streams,
             media_service_url=media_url,
+            media_protocol=media_protocol,
         )

@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -48,16 +50,31 @@ def safe_display_uri(uri: str) -> str:
     )
 
 
+def _should_fallback_to_udp(stderr_text: str) -> bool:
+    lowered = stderr_text.lower()
+    return "461" in lowered or "unsupported transport" in lowered
+
+
 class PreviewThread(QThread):
     frame_ready = Signal(QImage)
     preview_error = Signal(str)
     preview_state = Signal(str)
+    stats_ready = Signal(int, int, float)
 
     def __init__(
-        self, uri: str, username: str, password: str, parent: object | None = None
+        self,
+        uri: str,
+        username: str,
+        password: str,
+        parent: object | None = None,
+        *,
+        max_width: int = 1280,
+        max_fps: float = 20.0,
     ) -> None:
         super().__init__(parent)
         self.uri = uri_with_credentials(uri, username, password)
+        self.max_width = max(320, int(max_width))
+        self.max_fps = max(1.0, float(max_fps))
         self._process: subprocess.Popen[bytes] | None = None
         self._process_lock = threading.Lock()
 
@@ -68,7 +85,8 @@ class PreviewThread(QThread):
         with self._process_lock:
             process = self._process
         if process and process.poll() is None:
-            process.terminate()
+            with suppress(OSError):
+                process.terminate()
 
     @staticmethod
     def _ffmpeg_executable() -> str:
@@ -92,22 +110,19 @@ class PreviewThread(QThread):
             pass
         return ""
 
-    def run(self) -> None:
-        ffmpeg = self._ffmpeg_executable()
-        if ffmpeg:
-            self._run_ffmpeg(ffmpeg)
-        else:
-            self._run_opencv()
-
-    def _run_ffmpeg(self, executable: str) -> None:
-        command = [
+    def _build_ffmpeg_command(self, executable: str, transport: str) -> list[str]:
+        return [
             executable,
             "-nostdin",
             "-hide_banner",
             "-loglevel",
             "error",
+            "-fflags",
+            "nobuffer",
+            "-flags",
+            "low_delay",
             "-rtsp_transport",
-            "tcp",
+            transport,
             "-i",
             self.uri,
             "-map",
@@ -115,7 +130,7 @@ class PreviewThread(QThread):
             "-an",
             "-sn",
             "-vf",
-            "scale=1280:-2:force_original_aspect_ratio=decrease",
+            f"scale={self.max_width}:-2:force_original_aspect_ratio=decrease",
             "-q:v",
             "5",
             "-f",
@@ -124,33 +139,96 @@ class PreviewThread(QThread):
             "mjpeg",
             "pipe:1",
         ]
-        self.preview_state.emit("正在连接 RTSP（FFmpeg）…")
+
+    def run(self) -> None:
+        ffmpeg = self._ffmpeg_executable()
+        if ffmpeg:
+            self._run_ffmpeg(ffmpeg)
+        else:
+            self._run_opencv()
+
+    def _run_ffmpeg(self, executable: str) -> None:
+        received_frame, returncode, stderr_text = self._stream_ffmpeg_once(
+            executable, "tcp"
+        )
+        if (
+            not received_frame
+            and not self.isInterruptionRequested()
+            and _should_fallback_to_udp(stderr_text)
+        ):
+            self.preview_state.emit("切换 RTSP/UDP 重试…")
+            received_frame, returncode, stderr_text = self._stream_ffmpeg_once(
+                executable, "udp"
+            )
+
+        if self.isInterruptionRequested():
+            return
+        if not received_frame:
+            lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
+            message = lines[-1] if lines else "设备未返回视频帧"
+            message = message.replace(self.uri, safe_display_uri(self.uri))
+            self.preview_error.emit(f"RTSP 连接失败：{message}")
+        elif returncode not in (0, None):
+            self.preview_error.emit("视频流已中断")
+
+    def _stream_ffmpeg_once(
+        self, executable: str, transport: str
+    ) -> tuple[bool, int | None, str]:
+        command = self._build_ffmpeg_command(executable, transport)
+        label = transport.upper()
+        self.preview_state.emit(f"正在连接 RTSP/{label}…")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             process = subprocess.Popen(
                 command,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                creationflags=creationflags,
             )
         except OSError as exc:
-            self.preview_error.emit(f"无法启动 FFmpeg：{exc}")
-            return
+            return False, -1, f"无法启动 FFmpeg：{exc}"
 
         with self._process_lock:
             self._process = process
 
+        stderr_lines: deque[str] = deque(maxlen=24)
+
+        def _drain_stderr() -> None:
+            pipe = process.stderr
+            if pipe is None:
+                return
+            try:
+                for raw_line in iter(pipe.readline, b""):
+                    decoded = raw_line.decode("utf-8", errors="replace").strip()
+                    if decoded:
+                        stderr_lines.append(decoded)
+            except (OSError, ValueError):
+                pass
+
+        stderr_thread = threading.Thread(
+            target=_drain_stderr, name="onvif-ffmpeg-stderr", daemon=True
+        )
+        stderr_thread.start()
+
         buffer = bytearray()
         received_frame = False
+        min_interval = 1.0 / self.max_fps
+        last_emit = 0.0
+        fps_window_start = time.monotonic()
+        frames_in_window = 0
+        last_width = 0
+        last_height = 0
         try:
             if process.stdout is None:
-                self.preview_error.emit("FFmpeg 没有创建视频输出管道")
-                return
+                return False, -1, "FFmpeg 没有创建视频输出管道"
+            stdout_fd = process.stdout.fileno()
             while not self.isInterruptionRequested():
-                chunk = os.read(process.stdout.fileno(), 65536)
+                chunk = os.read(stdout_fd, 65536)
                 if not chunk:
                     break
                 buffer.extend(chunk)
-                while True:
+                while not self.isInterruptionRequested():
                     start = buffer.find(b"\xff\xd8")
                     if start < 0:
                         if len(buffer) > 1024 * 1024:
@@ -161,38 +239,55 @@ class PreviewThread(QThread):
                         if start:
                             del buffer[:start]
                         break
+                    now = time.monotonic()
+                    if received_frame and (now - last_emit) < min_interval:
+                        del buffer[: end + 2]
+                        continue
                     jpeg = bytes(buffer[start : end + 2])
                     del buffer[: end + 2]
                     image = QImage.fromData(jpeg, "JPG")
                     if image.isNull():
                         continue
+                    last_emit = now
+                    last_width = image.width()
+                    last_height = image.height()
+                    frames_in_window += 1
                     if not received_frame:
                         received_frame = True
-                        self.preview_state.emit("预览中 · FFmpeg")
+                        fps_window_start = now
+                        self.preview_state.emit(f"预览中 · {label}")
+                        self.stats_ready.emit(last_width, last_height, 0.0)
+                    elif now - fps_window_start >= 1.0:
+                        elapsed = max(0.001, now - fps_window_start)
+                        measured_fps = frames_in_window / elapsed
+                        self.stats_ready.emit(last_width, last_height, measured_fps)
+                        frames_in_window = 0
+                        fps_window_start = now
                     self.frame_ready.emit(image)
+        except OSError:
+            pass
         finally:
             if process.poll() is None:
-                process.terminate()
+                with suppress(OSError):
+                    process.terminate()
                 try:
                     process.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=1)
-            stderr = b""
+                    with suppress(OSError):
+                        process.kill()
+                    with suppress(subprocess.TimeoutExpired, OSError):
+                        process.wait(timeout=1.0)
+            if process.stdout is not None:
+                with suppress(OSError):
+                    process.stdout.close()
             if process.stderr is not None:
-                stderr = process.stderr.read()
+                with suppress(OSError):
+                    process.stderr.close()
+            stderr_thread.join(timeout=0.5)
             with self._process_lock:
                 self._process = None
 
-        if self.isInterruptionRequested():
-            return
-        if not received_frame:
-            detail = stderr.decode("utf-8", errors="replace").strip().splitlines()
-            message = detail[-1] if detail else "设备未返回视频帧"
-            message = message.replace(self.uri, safe_display_uri(self.uri))
-            self.preview_error.emit(f"RTSP 连接失败：{message}")
-        elif process.returncode not in (0, None):
-            self.preview_error.emit("视频流已中断")
+        return received_frame, process.returncode, "\n".join(stderr_lines)
 
     def _run_opencv(self) -> None:
         try:

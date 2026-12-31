@@ -1,12 +1,29 @@
 # -*- mode: python ; coding: utf-8 -*-
+import re
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
 
 project_root = Path(SPECPATH).parent
+init_text = (project_root / "src" / "onvif_scanner" / "__init__.py").read_text(
+    encoding="utf-8"
+)
+version_match = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+app_version = version_match.group(1) if version_match else "0.0.0"
+
+if sys.platform == "darwin":
+    hiddenimports = ["keyring.backends.macOS"]
+    bundle_name = "ONVIF设备工作台"
+elif sys.platform == "win32":
+    hiddenimports = ["keyring.backends.Windows"]
+    bundle_name = "ONVIF-Deck"
+else:
+    hiddenimports = ["keyring.backends.SecretService", "keyring.backends.kwallet"]
+    bundle_name = "ONVIF-Deck"
+
 datas = []
 binaries = []
-hiddenimports = ["keyring.backends.macOS"]
 collected = collect_all("imageio_ffmpeg")
 datas += collected[0]
 binaries += collected[1]
@@ -21,7 +38,14 @@ analysis = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["cv2", "numpy"],
+    excludes=[
+        "cv2",
+        "numpy",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtPdf",
+        "PySide6.QtPdfWidgets",
+    ],
     noarchive=False,
     optimize=0,
 )
@@ -32,11 +56,11 @@ exe = EXE(
     analysis.scripts,
     [],
     exclude_binaries=True,
-    name="ONVIF设备工作台",
+    name=bundle_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -49,20 +73,23 @@ collection = COLLECT(
     analysis.binaries,
     analysis.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
-    name="ONVIF设备工作台",
+    name=bundle_name,
 )
-app = BUNDLE(
-    collection,
-    name="ONVIF设备工作台.app",
-    icon=None,
-    bundle_identifier="io.github.icebigpig.onvif-deck",
-    info_plist={
-        "CFBundleShortVersionString": "1.1.1",
-        "CFBundleVersion": "1.1.1",
-        "LSApplicationCategoryType": "public.app-category.utilities",
-        "NSHighResolutionCapable": True,
-        "NSLocalNetworkUsageDescription": "用于扫描并连接局域网中的 ONVIF 摄像头。",
-    },
-)
+
+if sys.platform == "darwin":
+    app = BUNDLE(
+        collection,
+        name=f"{bundle_name}.app",
+        icon=None,
+        bundle_identifier="io.github.icebigpig.onvif-deck",
+        info_plist={
+            "CFBundleDisplayName": "ONVIF Deck",
+            "CFBundleShortVersionString": app_version,
+            "CFBundleVersion": app_version,
+            "LSApplicationCategoryType": "public.app-category.utilities",
+            "NSHighResolutionCapable": True,
+            "NSLocalNetworkUsageDescription": "用于扫描并连接局域网中的 ONVIF 摄像头。",
+        },
+    )

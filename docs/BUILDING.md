@@ -1,60 +1,67 @@
-# Building ONVIF Deck
+# Building & Releasing ONVIF Deck
 
 ## Source environment
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-pytest -q
+ruff check src tests scripts
+QT_QPA_PLATFORM=offscreen pytest -q
 ```
 
-PyInstaller is platform-specific. Build a Windows application on Windows and a
-macOS application on macOS.
+PyInstaller is platform-specific. Build macOS bundles on macOS, Windows bundles on Windows, and Linux bundles on Linux. The checked-in spec (`packaging/onvif-deck.spec`) automatically reads `__version__` from `src/onvif_scanner/__init__.py`, bundles `imageio-ffmpeg`, selects the right OS `keyring` backend, and excludes unused Qt WebEngine/PDF modules.
 
-## macOS application bundle
-
-The checked-in spec targets the current macOS architecture and includes the
-`imageio-ffmpeg` binary plus the macOS keyring backend.
+## Local packaging
 
 ```bash
 python -m pip install "pyinstaller>=6.11,<7"
 pyinstaller --noconfirm --clean packaging/onvif-deck.spec
-codesign --verify --deep --strict "dist/ONVIF设备工作台.app"
 ```
 
-Create distributable archives:
+### macOS Apple Silicon
 
 ```bash
+codesign --verify --deep --strict "dist/ONVIF设备工作台.app"
+
 hdiutil create \
   -volname "ONVIF Deck" \
   -srcfolder "dist/ONVIF设备工作台.app" \
   -ov -format UDZO \
-  "dist/ONVIF-Deck-macOS.dmg"
+  "dist/ONVIF-Deck-v1.2.0-macOS-arm64.dmg"
 
 ditto -c -k --sequesterRsrc --keepParent \
   "dist/ONVIF设备工作台.app" \
-  "dist/ONVIF-Deck-macOS.zip"
+  "dist/ONVIF-Deck-v1.2.0-macOS-arm64.zip"
 ```
 
-The local build uses an ad-hoc signature. Public releases should use an Apple
-Developer ID certificate and Apple notarization.
+### Windows x64 (PowerShell)
 
-## Windows
+```powershell
+Compress-Archive -Path "dist/ONVIF-Deck" -DestinationPath "dist/ONVIF-Deck-v1.2.0-Windows-x64.zip" -Force
+```
 
-Install PyInstaller in a Windows virtual environment and create a Windows spec
-that keeps the same hidden imports and `imageio_ffmpeg` data collection. A
-Windows artifact has not yet been added to the repository; contributions are
-welcome.
+### Linux x64
+
+```bash
+tar -czf "dist/ONVIF-Deck-v1.2.0-Linux-x64.tar.gz" -C dist ONVIF-Deck
+```
+
+## Automated GitHub Releases
+
+`.github/workflows/release.yml` runs on every `v*` tag push (and supports manual `workflow_dispatch`):
+
+1. Verifies that the Git tag matches `__version__` in `src/onvif_scanner/__init__.py`.
+2. Builds and tests natively on `macos-15` (arm64), `windows-latest` (x64), and `ubuntu-24.04` (x64).
+3. Generates `SHA256SUMS.txt` across all four archives.
+4. Publishes the GitHub Release using `docs/releases/v<version>.md` (or auto-generated notes if absent).
 
 ## Release checklist
 
-1. Update the version in `pyproject.toml`, `src/onvif_scanner/__init__.py`, the
-   sidebar label, and the macOS spec.
-2. Run `ruff check src tests scripts` and `pytest -q`.
-3. Generate screenshots with `python scripts/demo.py --capture-dir docs/images`.
-4. Run a privacy review of every tracked image and text file.
-5. Build and test the application on the target operating system.
-6. Generate SHA-256 checksums for release artifacts.
-7. Publish binaries through GitHub Releases, not in the Git repository.
+1. Bump version in `pyproject.toml` and `src/onvif_scanner/__init__.py` (the sidebar label and PyInstaller spec update automatically).
+2. Run `ruff check src tests scripts` and `QT_QPA_PLATFORM=offscreen pytest -q`.
+3. Regenerate screenshots with `xvfb-run -a -s "-screen 0 1920x1200x24" python scripts/demo.py --capture-dir docs/images` and inspect all four images.
+4. Run a privacy check across tracked files and screenshots (only RFC 5737 `192.0.2.x` demo data).
+5. Update `CHANGELOG.md` and create `docs/releases/v<version>.md`.
+6. Merge to `main`, push tag `v<version>`, and verify both `CI` and `Release` workflows complete green.

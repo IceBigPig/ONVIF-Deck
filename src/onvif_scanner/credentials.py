@@ -111,5 +111,17 @@ class CredentialStore:
     def resolve(self, device_key: str) -> Credential:
         return self.load(self.profile_for_device(device_key))
 
+    def has_custom_binding(self, device_key: str) -> bool:
+        return self.profile_for_device(device_key) != DEFAULT_PROFILE
+
+    def clear_device_credential(self, device_key: str) -> None:
+        slot = self.device_profile_id(device_key)
+        self.settings.setValue(f"devices/{slot}/credential_profile", DEFAULT_PROFILE)
+        self.settings.remove(f"credentials/{slot}")
+        if self.vault is not None:
+            with suppress(Exception):
+                self.vault.delete_password(SERVICE_NAME, slot)
+        self.settings.sync()
+
     def has_profile(self, profile_id: str) -> bool:
         return self.settings.contains(f"credentials/{profile_id}/username")
