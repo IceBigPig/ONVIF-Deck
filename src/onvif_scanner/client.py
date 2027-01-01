@@ -36,6 +36,8 @@ DEVICE_NS = "http://www.onvif.org/ver10/device/wsdl"
 MEDIA_NS = "http://www.onvif.org/ver10/media/wsdl"
 MEDIA2_NS = "http://www.onvif.org/ver20/media/wsdl"
 SCHEMA_NS = "http://www.onvif.org/ver10/schema"
+PTZ_NS = "http://www.onvif.org/ver20/ptz/wsdl"
+IMAGING_NS = "http://www.onvif.org/ver20/imaging/wsdl"
 WSSE_NS = (
     "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
 )
@@ -97,6 +99,12 @@ class OnvifClient:
         self.media_service_url = ""
         self.media_namespace = MEDIA_NS
         self.media1_fallback_url = ""
+        # Raw GetServices catalogue (namespace -> XAddr); None until fetched.
+        self.service_urls: dict[str, str] | None = None
+        self._capability_xaddrs: dict[str, str] = {}
+        self._capabilities_loaded = False
+        self.ptz_service_url = ""
+        self.imaging_service_url = ""
         self.session = requests.Session()
         self.session.verify = verify_tls
 
@@ -149,6 +157,7 @@ class OnvifClient:
         return f"""<?xml version="1.0" encoding="UTF-8"?>
 <s:Envelope xmlns:s="{SOAP_ENV}" xmlns:tds="{DEVICE_NS}"
  xmlns:trt="{MEDIA_NS}" xmlns:tr2="{MEDIA2_NS}" xmlns:tt="{SCHEMA_NS}"
+ xmlns:tptz="{PTZ_NS}" xmlns:timg="{IMAGING_NS}"
  xmlns:wsse="{WSSE_NS}" xmlns:wsu="{WSU_NS}">
  <s:Header>{security}</s:Header>
  <s:Body>{body}</s:Body>
@@ -361,6 +370,7 @@ class OnvifClient:
                 url = child_text(service, "XAddr")
                 if namespace and url:
                     service_urls[namespace.rstrip("/")] = url
+            self.service_urls = service_urls
 
             media1_url = service_urls.get(MEDIA_NS.rstrip("/"), "")
             if media1_url:
@@ -382,6 +392,7 @@ class OnvifClient:
             "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>",
         )
         capabilities = first_descendant(root, "Capabilities")
+        self._record_capability_xaddrs(capabilities)
         media = child(capabilities, "Media")
         url = child_text(media, "XAddr")
         if url:
@@ -409,9 +420,16 @@ class OnvifClient:
                 configurations = child(node, "Configurations")
                 source = child(configurations, "VideoSource")
                 encoder = child(configurations, "VideoEncoder")
+                ptz_config = child(configurations, "PTZ")
             else:
                 source = child(node, "VideoSourceConfiguration")
                 encoder = child(node, "VideoEncoderConfiguration")
+                ptz_config = child(node, "PTZConfiguration")
+            ptz_token = (
+                ptz_config.attrib.get("token", "").strip()
+                if ptz_config is not None
+                else ""
+            )
             resolution = child(encoder, "Resolution")
             rate_control = child(encoder, "RateControl")
             encoding = child_text(encoder, "Encoding") or (
@@ -428,6 +446,7 @@ class OnvifClient:
                 height=safe_int(child_text(resolution, "Height")),
                 frame_rate=safe_float(child_text(rate_control, "FrameRateLimit")),
                 bitrate_kbps=safe_int(child_text(rate_control, "BitrateLimit")),
+                ptz_config_token=ptz_token,
             )
             parsed.append((encoder is not None, source is not None, profile))
         if not parsed:
@@ -521,10 +540,67 @@ class OnvifClient:
                 streams = self.get_profiles(media_url)
                 self._populate_stream_uris(streams, media_url)
         classify_streams(streams)
+        ptz_url, imaging_url = self._safe_discover_ptz_services()
         return DeviceDetails(
             discovery=discovery,
             information=information,
             streams=streams,
             media_service_url=media_url,
             media_protocol=media_protocol,
+            ptz_service_url=ptz_url,
+            imaging_service_url=imaging_url,
         )
+
+    def _safe_discover_ptz_services(self) -> tuple[str, str]:
+        """PTZ/Imaging discovery is optional: it must never break read_details."""
+        try:
+            return self.discover_ptz_services()
+        except OnvifCancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - optional capability, keep details usable
+            return "", ""
+
+    def _fetch_capability_xaddrs(self) -> dict[str, str]:
+        root = self._post(
+            self.device_service_url,
+            f"{DEVICE_NS}/GetCapabilities",
+            "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>",
+        )
+        self._record_capability_xaddrs(first_descendant(root, "Capabilities"))
+        return self._capability_xaddrs
+
+    def _record_capability_xaddrs(self, capabilities: ET.Element | None) -> None:
+        for name in ("PTZ", "Imaging"):
+            url = child_text(child(capabilities, name), "XAddr")
+            if url:
+                self._capability_xaddrs[name] = url
+        self._capabilities_loaded = True
+
+    def discover_ptz_services(self) -> tuple[str, str]:
+        """Return ``(ptz_service_url, imaging_service_url)``; "" when unsupported.
+
+        Reuses the GetServices/GetCapabilities answers collected while locating the
+        Media service and only issues an extra GetCapabilities request when the
+        GetServices catalogue did not advertise PTZ or Imaging.
+        """
+        services = self.service_urls or {}
+        ptz_url = services.get(PTZ_NS, "")
+        imaging_url = services.get(IMAGING_NS, "")
+        if not (ptz_url and imaging_url) and (
+            self._capabilities_loaded or self.service_urls is not None
+        ):
+            capabilities = self._capability_xaddrs
+            if not self._capabilities_loaded:
+                try:
+                    capabilities = self._fetch_capability_xaddrs()
+                except OnvifCancelledError:
+                    raise
+                except OnvifError:
+                    capabilities = {}
+            ptz_url = ptz_url or capabilities.get("PTZ", "")
+            imaging_url = imaging_url or capabilities.get("Imaging", "")
+        self.ptz_service_url = self._normalize_advertised_url(ptz_url) if ptz_url else ""
+        self.imaging_service_url = (
+            self._normalize_advertised_url(imaging_url) if imaging_url else ""
+        )
+        return self.ptz_service_url, self.imaging_service_url

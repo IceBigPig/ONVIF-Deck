@@ -3,12 +3,24 @@ from __future__ import annotations
 import json
 import os
 from collections import deque
+from collections.abc import Callable
 from html import escape
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QTime, QTimer
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+    QTime,
+    QTimer,
+)
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
     QButtonGroup,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGraphicsOpacityEffect,
@@ -45,6 +57,8 @@ from .dashboard import (
     device_text,
 )
 from .models import DeviceDetails, DiscoveredDevice, StreamProfile
+from .ptz_panel import PtzPanel
+from .theme import APP_STYLE
 from .widgets import (
     FilterChipGroup,
     LogEntry,
@@ -54,301 +68,7 @@ from .widgets import (
     ToastBanner,
     make_vector_icon,
 )
-from .workers import DeviceQueryThread, DiscoveryThread
-
-APP_STYLE = """
-QWidget {
-  color: #0f172a;
-  font-size: 13px;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-               "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC",
-               "WenQuanYi Zen Hei", sans-serif;
-}
-QMainWindow, QWidget#appRoot, QWidget#workspace, QWidget#page,
-QStackedWidget#pageStack { background: #f3f6fa; }
-QLabel { background: transparent; }
-
-/* Sidebar */
-QFrame#sidebar { background: #0f172a; border: 0; }
-QLabel#brand { color: #f8fafc; font-size: 16px; font-weight: 760; letter-spacing: 0.2px; }
-QLabel#brandSub { color: #94a3b8; font-size: 11px; }
-QLabel#sidebarSection {
-  color: #64748b; font-size: 10px; font-weight: 700; padding-left: 6px;
-}
-QFrame#sidebarStatusCard {
-  background: #172338; border: 1px solid #24344d; border-radius: 9px;
-}
-QLabel#sidebarStatusTitle { color: #cbd5e1; font-size: 11px; font-weight: 650; }
-QLabel#sidebarStatusSub { color: #7e93ad; font-size: 10px; }
-QLabel#sidebarVersion { color: #64748b; font-size: 11px; padding-top: 2px; }
-QPushButton#navButton {
-  background: transparent; color: #cbd5e1; border: 0; border-radius: 9px;
-  padding: 9px 12px 9px 14px; text-align: left; font-weight: 600; font-size: 13px;
-}
-QPushButton#navButton:hover { background: #1a2942; color: #ffffff; }
-QPushButton#navButton[active="true"] { background: #173a6e; color: #ffffff; font-weight: 680; }
-
-/* Top bar */
-QFrame#topBar { background: #ffffff; border-bottom: 1px solid #e2e8f0; }
-QLabel#pageTitle { font-size: 20px; font-weight: 760; color: #0f172a; }
-QLabel#pageSubtitle { color: #64748b; font-size: 11px; }
-QLabel#summaryChip {
-  background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0;
-  border-radius: 8px; padding: 5px 11px; font-weight: 650; font-size: 12px;
-}
-QLabel#onlineChip {
-  background: #ecfdf5; color: #15803d; border: 1px solid #bbf7d0;
-  border-radius: 8px; padding: 5px 11px; font-weight: 650; font-size: 12px;
-}
-QLabel#onlineChip[state="working"] {
-  background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;
-}
-QLabel#onlineChip[state="error"] {
-  background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;
-}
-
-/* Buttons */
-QPushButton, QToolButton {
-  background: #eef2f6; color: #1e293b; border: 1px solid #e2e8f0;
-  border-radius: 8px; padding: 7px 12px; font-weight: 620;
-}
-QPushButton:hover, QToolButton:hover { background: #e2e8f0; border-color: #cbd5e1; }
-QPushButton:pressed, QToolButton:pressed { background: #cbd5e1; }
-QPushButton:disabled, QToolButton:disabled {
-  color: #94a3b8; background: #f1f5f9; border-color: #e2e8f0;
-}
-QPushButton#primary, QPushButton#miniPrimary {
-  background: #1672e8; color: #ffffff; border: 1px solid #1672e8;
-}
-QPushButton#primary:hover, QPushButton#miniPrimary:hover {
-  background: #1261c9; border-color: #1261c9;
-}
-QPushButton#primary:disabled, QPushButton#miniPrimary:disabled {
-  background: #93c5fd; border-color: #93c5fd; color: #eff6ff;
-}
-QPushButton#miniPrimary { padding: 5px 10px; font-size: 11px; border-radius: 7px; }
-QPushButton#compactBtn { padding: 5px 9px; font-size: 11px; border-radius: 7px; }
-QPushButton#compactBtn[copied="true"], QToolButton#inlineCopyBtn[copied="true"] {
-  background: #dcfce7; color: #15803d; border-color: #86efac;
-}
-QPushButton#danger {
-  background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;
-}
-QPushButton#danger:hover { background: #fee2e2; border-color: #fca5a5; }
-QPushButton#danger:disabled {
-  background: #f8fafc; color: #94a3b8; border-color: #e2e8f0;
-}
-QPushButton#segmented {
-  background: #ffffff; color: #334155; border: 1px solid #d7e0ea;
-  border-radius: 8px; padding: 6px 15px; font-weight: 620;
-}
-QPushButton#segmented:hover { background: #f1f5f9; }
-QPushButton#segmented:checked {
-  background: #1672e8; color: #ffffff; border-color: #1672e8;
-}
-QPushButton#filterChip {
-  background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0;
-  border-radius: 13px; padding: 4px 12px; font-size: 11px; font-weight: 620;
-}
-QPushButton#filterChip:hover { background: #e2e8f0; color: #0f172a; }
-QPushButton#filterChip:checked {
-  background: #0f172a; color: #ffffff; border-color: #0f172a;
-}
-QToolButton#inlineCopyBtn {
-  background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; padding: 0;
-}
-QToolButton#cardCopyBtn {
-  background: #eef2f6; color: #1e293b; border: 1px solid #e2e8f0;
-  border-radius: 7px; padding: 0 8px; font-size: 11px; font-weight: 620;
-}
-QToolButton#cardCopyBtn:hover { background: #e2e8f0; border-color: #cbd5e1; }
-
-/* Inputs & Custom Styled ComboBoxes */
-QLineEdit {
-  background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;
-  padding: 7px 10px; selection-background-color: #1672e8; selection-color: #ffffff;
-}
-QLineEdit:focus { border-color: #2563eb; }
-QComboBox {
-  background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
-  border-radius: 8px; padding: 6px 28px 6px 10px; font-weight: 600;
-}
-QComboBox:hover { border-color: #94a3b8; }
-QComboBox:focus { border-color: #2563eb; }
-QComboBox::drop-down { width: 0; border: 0; background: transparent; }
-QComboBox::down-arrow { image: none; width: 0; height: 0; }
-QComboBox QAbstractItemView {
-  background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1;
-  border-radius: 8px; padding: 4px; outline: 0;
-  selection-background-color: #e8f1fe; selection-color: #0f4ea3;
-}
-QComboBox[darkCombo="true"] {
-  background: #1e293b; color: #f1f5f9; border: 1px solid #334155;
-  border-radius: 6px; padding: 3px 26px 3px 8px; font-size: 11px; font-weight: 600;
-}
-QComboBox[darkCombo="true"]:hover { background: #263549; border-color: #475569; }
-QComboBox[darkCombo="true"] QAbstractItemView {
-  background: #0f172a; color: #f1f5f9; border: 1px solid #334155;
-  selection-background-color: #1d4ed8; selection-color: #ffffff;
-}
-
-/* Containers & Transparent Scroll Areas */
-QFrame#toolbar, QFrame#devicePane, QFrame#deviceInspector,
-QFrame#credentialsListPane, QFrame#credentialsPanel, QFrame#logPageCard {
-  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;
-}
-QFrame#devicePane { min-width: 316px; max-width: 348px; }
-QFrame#credentialsListPane { min-width: 296px; max-width: 332px; }
-QScrollArea, QScrollArea > QWidget > QWidget, QWidget#scrollBody {
-  background: transparent; border: 0;
-}
-
-/* Typography & Badges */
-QLabel#sectionTitle { font-size: 14px; font-weight: 740; color: #0f172a; }
-QLabel#inspectorTitle, QLabel#formTitle { font-size: 18px; font-weight: 760; color: #0f172a; }
-QLabel#cardHeading { font-size: 14px; font-weight: 730; color: #0f172a; }
-QLabel#fieldLabelStrong { font-size: 12px; font-weight: 680; color: #1e293b; }
-QLabel#emptyIcon { color: #94a3b8; font-size: 42px; }
-QLabel#emptyTitle { font-size: 16px; font-weight: 730; color: #1e293b; }
-QFrame#emptyState {
-  background: #f8fafc; border: 1.5px dashed #cbd5e1; border-radius: 10px;
-}
-QLabel#deviceName { font-size: 13px; font-weight: 700; color: #0f172a; }
-QLabel#badge {
-  background: #f1f5f9; color: #475569; border-radius: 6px;
-  padding: 2px 7px; font-size: 10px; font-weight: 650;
-}
-QLabel#protocolBadge {
-  background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;
-  border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700;
-}
-QLabel#credBadgeCustom {
-  background: #fef3c7; color: #b45309; border: 1px solid #fde68a;
-  border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700;
-}
-QLabel#metricChip {
-  background: #f1f5f9; color: #334155; border-radius: 5px;
-  padding: 2px 7px; font-size: 11px;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-QLabel#muted, QLabel#fieldName { color: #64748b; font-size: 11px; }
-QLabel#monoMuted {
-  color: #64748b; font-size: 11px;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-QLabel#hint { color: #64748b; font-size: 11px; }
-QLabel#urlPreviewHint {
-  color: #1d4ed8; font-size: 11px; background: #eff6ff;
-  border-radius: 6px; padding: 5px 8px;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-QLabel#dialogError { color: #b91c1c; font-size: 12px; font-weight: 600; }
-QLabel#cardStatus { color: #15803d; font-size: 11px; font-weight: 600; }
-QLabel#cardStatus[error="true"] { color: #b91c1c; }
-QLabel#fieldValue { color: #1e293b; font-size: 12px; }
-QLabel#monoFieldValue {
-  color: #1e293b; font-size: 11px;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-
-/* Lists & Cards */
-QListWidget#deviceList { background: transparent; border: 0; outline: 0; }
-QListWidget#deviceList::item { background: transparent; border: 0; }
-QFrame#deviceCard, QFrame#credTargetRow {
-  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
-}
-QFrame#deviceCard:hover, QFrame#credTargetRow:hover {
-  border-color: #93c5fd; background: #f0f7ff;
-}
-QFrame#deviceCard[selected="true"], QFrame#credTargetRow[selected="true"] {
-  border: 1.5px solid #2563eb; background: #eff6ff;
-}
-QFrame#contentCard {
-  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
-}
-QFrame#wideStreamRow {
-  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 9px;
-}
-QFrame#wideStreamRow:hover { border-color: #93c5fd; }
-QLabel#roleBadgeMain {
-  background: #dbeafe; color: #1d4ed8; border-radius: 6px;
-  padding: 3px 8px; font-size: 11px; font-weight: 700;
-}
-QLabel#roleBadgeSub {
-  background: #ccfbf1; color: #0f766e; border-radius: 6px;
-  padding: 3px 8px; font-size: 11px; font-weight: 700;
-}
-QLabel#roleBadgeAux {
-  background: #e2e8f0; color: #334155; border-radius: 6px;
-  padding: 3px 8px; font-size: 11px; font-weight: 700;
-}
-QLabel#streamName { font-weight: 700; font-size: 12px; color: #0f172a; }
-QLineEdit#streamUri {
-  background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0;
-  border-radius: 6px; padding: 6px 9px; font-size: 11px;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-QLabel#securityHint {
-  background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe;
-  border-radius: 8px; padding: 10px 12px; font-size: 12px;
-}
-QFrame#tipCard {
-  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px;
-}
-
-/* Dark NVR Video Wall */
-QFrame#videoWall {
-  background: #0b111b; border: 1px solid #1e293b; border-radius: 12px;
-}
-QFrame#videoTile {
-  background: #060a10; border: 1px solid #1e293b; border-radius: 9px;
-}
-QFrame#videoHeader, QFrame#videoFooter {
-  background: #111827; border: 0;
-}
-QFrame#videoHeader { border-bottom: 1px solid #1f2937; }
-QFrame#videoFooter { border-top: 1px solid #1f2937; }
-QLabel#videoTitle { color: #f8fafc; font-weight: 680; font-size: 12px; }
-QLabel#videoMeta {
-  color: #cbd5e1; font-size: 11px;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-QLabel#videoState { color: #94a3b8; font-size: 11px; font-weight: 600; }
-QLabel#tileCodecChip {
-  background: #1e293b; color: #7dd3fc; border-radius: 4px;
-  padding: 1px 6px; font-size: 10px; font-weight: 680;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-QToolButton#tileToolBtn {
-  background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
-  border-radius: 6px; padding: 0; font-size: 12px; font-weight: 600;
-}
-QToolButton#tileToolBtn:hover { background: #334155; color: #ffffff; }
-QToolButton#tileToolBtn:disabled {
-  background: #131c2b; color: #475569; border-color: #1e293b;
-}
-QPushButton#tileRetryButton {
-  background: #1672e8; color: #ffffff; border: 1px solid #38bdf8;
-  border-radius: 15px; padding: 4px 12px; font-size: 12px; font-weight: 650;
-}
-QPushButton#tileRetryButton:hover { background: #1d4ed8; }
-
-/* Logs */
-QTextEdit#logEdit {
-  background: #0b111b; color: #e2e8f0; border: 1px solid #1e293b;
-  border-radius: 9px; padding: 12px; font-size: 12px;
-  font-family: "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
-}
-
-/* Status bar & Scrollbars */
-QStatusBar {
-  background: #ffffff; border-top: 1px solid #e2e8f0; color: #475569; font-size: 11px;
-}
-QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
-QScrollBar::handle:vertical { background: #cbd5e1; border-radius: 4px; min-height: 28px; }
-QScrollBar::handle:vertical:hover { background: #94a3b8; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-"""
+from .workers import DeviceQueryThread, DiscoveryThread, PtzWorker
 
 
 def _infer_log_level(message: str) -> str:
@@ -397,6 +117,9 @@ class MainWindow(QMainWindow):
         self._page_anim: QPropertyAnimation | None = None
         self._allow_animations = os.environ.get("QT_QPA_PLATFORM") != "offscreen"
         self._closing = False
+        # device key -> PtzWorker (or a compatible fake injected by tests/demo)
+        self._ptz_workers: dict[str, object] = {}
+        self.ptz_worker_factory: Callable[[str, DeviceDetails, Credential], object] | None = None
 
         self.credential_store = credential_store or CredentialStore()
         self.session_credentials: dict[str, Credential] = {}
@@ -413,6 +136,7 @@ class MainWindow(QMainWindow):
         self.credentials_panel.set_context(DEFAULT_PROFILE, None, False)
         self.credentials_panel.set_credential(default_credential)
         self._restore_window_state()
+        self._ptz_filter_installed = False
         self._activate_nav(0, animate=False)
 
     def _build_ui(self) -> None:
@@ -479,12 +203,19 @@ class MainWindow(QMainWindow):
         self.stop_scan_button.setEnabled(False)
         self.scan_button = QPushButton("扫描设备")
         self.scan_button.setObjectName("primary")
+        self.scan_button.setIcon(make_vector_icon("scan", "#04201c", 14))
+        self.manual_button.setIcon(make_vector_icon("add", "#e6edf3", 14))
+        self.auth_button.setIcon(make_vector_icon("key", "#e6edf3", 14))
+        self.stop_all_button.setIcon(make_vector_icon("stop", "#f87171", 14))
+        for button in (self.scan_button, self.manual_button, self.auth_button, self.stop_all_button):
+            button.setIconSize(QSize(14, 14))
+            button.setText(f" {button.text()}")
 
         layout.addLayout(title_box)
         layout.addSpacing(12)
-        layout.addWidget(self.device_chip)
-        layout.addWidget(self.stream_chip)
-        layout.addWidget(self.online_chip)
+        for chip in (self.device_chip, self.stream_chip, self.online_chip):
+            chip.setFixedHeight(28)
+            layout.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch(1)
         layout.addWidget(self.auth_button)
         layout.addWidget(self.manual_button)
@@ -614,12 +345,32 @@ class MainWindow(QMainWindow):
         self.preview_device_combo.addItem("选择要加入的设备", "")
         self.preview_add_button = QPushButton("加入空闲画面")
         self.preview_add_button.setObjectName("primary")
+        self.preview_add_button.setIcon(make_vector_icon("add", "#04201c", 14))
+        self.ptz_toggle_button = QPushButton("云台控制")
+        self.ptz_toggle_button.setObjectName("toggleBtn")
+        self.ptz_toggle_button.setCheckable(True)
+        self.ptz_toggle_button.setIcon(make_vector_icon("joystick", "#fbbf24", 14))
+        self.ptz_toggle_button.setToolTip("显示 / 隐藏云台控制面板")
+        for button in (self.preview_add_button, self.ptz_toggle_button):
+            button.setIconSize(QSize(14, 14))
+            button.setText(f" {button.text()}")
         bar.addWidget(self.preview_device_combo)
         bar.addWidget(self.preview_add_button)
+        bar.addSpacing(4)
+        bar.addWidget(self.ptz_toggle_button)
         layout.addWidget(toolbar)
 
+        body = QHBoxLayout()
+        body.setSpacing(10)
         self.video_wall = VideoWall()
-        layout.addWidget(self.video_wall, 1)
+        self.ptz_panel = PtzPanel()
+        body.addWidget(self.video_wall, 1)
+        body.addWidget(self.ptz_panel)
+        layout.addLayout(body, 1)
+        show_ptz = self.credential_store.settings.value("preview/ptz_panel", True)
+        show_ptz = str(show_ptz).lower() not in {"false", "0"}
+        self.ptz_panel.setVisible(show_ptz)
+        self.ptz_toggle_button.setChecked(show_ptz)
         return page
 
     def _build_credentials_page(self) -> QWidget:
@@ -748,6 +499,11 @@ class MainWindow(QMainWindow):
         self.video_wall.device_dropped.connect(self._device_dropped)
         self.video_wall.wall_status_changed.connect(self._on_wall_status_changed)
         self.video_wall.feedback.connect(self.show_toast)
+        self.video_wall.tile_activated.connect(self._bind_ptz_to_tile)
+        self.video_wall.ptz_requested.connect(self._on_tile_ptz_requested)
+        self.ptz_panel.close_requested.connect(lambda: self.set_ptz_panel_visible(False))
+        self.ptz_panel.feedback.connect(self._on_ptz_feedback)
+        self.ptz_toggle_button.toggled.connect(self.set_ptz_panel_visible)
 
         self.credential_target_list.target_selected.connect(
             self._on_credential_target_selected
@@ -783,6 +539,125 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(
             self._shortcut_escape
         )
+
+    # ---------- PTZ ----------
+    def set_ptz_panel_visible(self, visible: bool) -> None:
+        self.ptz_panel.setVisible(visible)
+        if self.ptz_toggle_button.isChecked() != visible:
+            self.ptz_toggle_button.blockSignals(True)
+            self.ptz_toggle_button.setChecked(visible)
+            self.ptz_toggle_button.blockSignals(False)
+        self.credential_store.settings.setValue("preview/ptz_panel", visible)
+        if visible:
+            self._bind_ptz_to_tile(self.video_wall.active_tile)
+
+    def _on_tile_ptz_requested(self, tile: VideoTile) -> None:
+        self.set_ptz_panel_visible(True)
+        self._bind_ptz_to_tile(tile)
+
+    def _on_ptz_feedback(self, message: str, kind: str) -> None:
+        self.show_toast(message, kind)
+        level = {"error": "ERR", "success": "OK", "warning": "WARN"}.get(kind, "INFO")
+        self.log(f"云台：{message}", level=level, category="preview")
+
+    def _ptz_worker_for(self, key: str, details: DeviceDetails) -> object:
+        worker = self._ptz_workers.get(key)
+        if worker is None:
+            credential = self.credentials_for_device(key)
+            if self.ptz_worker_factory is not None:
+                worker = self.ptz_worker_factory(key, details, credential)
+            else:
+                worker = PtzWorker(
+                    details.discovery.device_service_url,
+                    credential.username,
+                    credential.password,
+                    details.ptz_service_url,
+                    details.imaging_service_url,
+                    self,
+                )
+            self._ptz_workers[key] = worker
+        return worker
+
+    def _drop_ptz_worker(self, key: str | None = None) -> None:
+        """Shut down PTZ workers (all of them when ``key`` is None)."""
+        keys = list(self._ptz_workers) if key is None else [key]
+        for worker_key in keys:
+            worker = self._ptz_workers.pop(worker_key, None)
+            if worker is None:
+                continue
+            self.ptz_panel.release_if(worker)
+            shutdown = getattr(worker, "shutdown", None)
+            if callable(shutdown):
+                shutdown(0.8)
+
+    def _bind_ptz_to_tile(self, tile: VideoTile | None) -> None:
+        panel = self.ptz_panel
+        if tile is None or tile.details is None:
+            panel.unbind("点击一个预览画面以绑定云台；支持云台的画面会显示摇杆按钮")
+            return
+        details = tile.details
+        name = tile.title_label.text()
+        title = f"预览位 {tile.index + 1} · {name}"
+        if not details.supports_ptz:
+            panel.unbind("当前画面的设备未提供 PTZ 云台服务", title)
+            return
+        stream = tile.current_stream()
+        if stream is None or not stream.has_ptz:
+            stream = next((s for s in details.streams if s.has_ptz), None)
+        if stream is None:
+            panel.unbind("该设备的码流未关联 PTZ 配置", title)
+            return
+        if panel.isHidden():
+            return
+        panel.bind(
+            title=title,
+            worker=self._ptz_worker_for(tile.device_key, details),
+            profile_token=stream.token,
+            source_token=stream.source_token,
+            supports_focus=details.supports_focus,
+        )
+
+    def eventFilter(self, watched: object, event: object) -> bool:
+        etype = event.type()
+        if etype in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and self._ptz_keys_enabled():
+            if not event.isAutoRepeat() and isinstance(watched, QWidget) and watched.window() is self:
+                if etype == QEvent.Type.KeyPress:
+                    if self.ptz_panel.handle_key_press(event.key()):
+                        return True
+                elif self.ptz_panel.handle_key_release(event.key()):
+                    return True
+            elif event.isAutoRepeat() and event.key() in (
+                Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+                Qt.Key.Key_Plus, Qt.Key.Key_Minus, Qt.Key.Key_Equal,
+            ) and self.ptz_panel.is_bound():
+                return True  # swallow repeats so the camera keeps one smooth move
+        return super().eventFilter(watched, event)
+
+    def _set_ptz_key_filter(self, enabled: bool) -> None:
+        """Only watch app-wide key events while the preview page is shown."""
+        app = QApplication.instance()
+        if app is None or enabled == self._ptz_filter_installed:
+            return
+        if enabled:
+            app.installEventFilter(self)
+        else:
+            app.removeEventFilter(self)
+            self.ptz_panel.stop_motion()
+        self._ptz_filter_installed = enabled
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.ptz_panel.stop_motion()
+            self.ptz_panel.stop_focus()
+        super().changeEvent(event)
+
+    def _ptz_keys_enabled(self) -> bool:
+        if self._closing or self.page_stack.currentIndex() != 1:
+            return False
+        if not self.ptz_panel.isVisible() or not self.ptz_panel.is_bound():
+            return False
+        focused = QApplication.focusWidget()
+        return not isinstance(focused, (QLineEdit, QTextEdit, QComboBox, QAbstractSpinBox))
 
     def _shortcut_refresh(self) -> None:
         current = self.page_stack.currentIndex()
@@ -836,6 +711,7 @@ class MainWindow(QMainWindow):
         self.page_title.setText(titles[index][0])
         self.page_subtitle.setText(titles[index][1])
         self.sidebar.set_active(index, animate=(animate and self._allow_animations))
+        self._set_ptz_key_filter(index == 1)
 
         is_discovery = index == 0
         self.scan_button.setVisible(is_discovery)
@@ -1320,6 +1196,7 @@ class MainWindow(QMainWindow):
         self._cancel_query(key)
         self._pending_preview.discard(key)
         self._pending_wall_restore.pop(key, None)
+        self._drop_ptz_worker(key)
         self.video_wall.clear_device(key)
         self.devices.pop(key, None)
         self.details.pop(key, None)
@@ -1665,6 +1542,8 @@ class MainWindow(QMainWindow):
             return
         self.session_credentials[store_id] = credential
         key = self.credentials_panel.device_key
+        self._drop_ptz_worker(key or None)
+        self._bind_ptz_to_tile(self.video_wall.active_tile)
         if key:
             self.credential_store.bind_device(key, store_id)
             self.credential_target_list.set_device_custom(key, True)
@@ -1730,6 +1609,8 @@ class MainWindow(QMainWindow):
         self.credential_store.clear_device_credential(key)
         self.session_credentials.pop(store_id, None)
         self.credential_target_list.set_device_custom(key, False)
+        self._drop_ptz_worker(key)
+        self._bind_ptz_to_tile(self.video_wall.active_tile)
         self._on_credential_target_selected(key)
         resolved = self.credentials_for_device(key)
         self.video_wall.update_credentials(
@@ -1839,6 +1720,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
         self._query_queue.clear()
+        self._set_ptz_key_filter(False)
+        self.ptz_panel.unbind("正在关闭")
+        self._drop_ptz_worker()
         self.credential_store.settings.setValue("window/geometry", self.saveGeometry())
         self.save_wall_layout()
         self.credential_store.settings.sync()

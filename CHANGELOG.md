@@ -6,6 +6,10 @@ All notable changes to ONVIF Deck are documented in this file.
 
 ### Added
 
+- **PTZ control dock** on the Live Preview page: click a tile to make it active and the dock binds to that camera's PTZ profile. Hold-to-move 8-way pad (ONVIF `ContinuousMove`, release = `Stop`), centre Home button, hold-to-zoom, near/far focus via the Imaging service, 10-step speed, and preset list / go to / save / delete. Arrow keys, `+ / -` and `Home` work as shortcuts. Cameras with PTZ show a joystick button on their tile and a "云台 / PTZ" badge on cards and in the inspector.
+- **PTZ backend**: `ptz.PtzController` (ContinuousMove / Stop / presets / home / Imaging focus), `workers.PtzWorker` with move coalescing and a guaranteed stop, PTZ / Imaging service discovery via GetServices with GetCapabilities fallback, and PTZ configuration tokens parsed from Media1 and Media2 profiles.
+- **New brand identity**: a vector logo drawn in code (`branding.py`) used for the window, sidebar and packaged apps; generated `.icns` (macOS bundle), `.ico` (Windows exe) and `.png` + `.desktop` entry (Linux tarball) via `scripts/build_icons.py`.
+
 - **Session restore**: Manually added cameras are persisted and reloaded on launch; the preview-wall layout (tile index + selected stream token) is saved on exit and restored automatically once each camera has been read again. When default credentials are saved, a LAN scan starts automatically on launch.
 - **Device removal**: Right-click a device card to remove it from the list (also cancels its in-flight read, releases its preview tiles, and forgets it if it was added manually), or copy its IP address.
 - **Confirmation before "Stop all previews"** when two or more tiles are assigned.
@@ -14,6 +18,8 @@ All notable changes to ONVIF Deck are documented in this file.
 
 ### Changed
 
+- **Redesigned "control room" dark theme** across all pages (new `theme.py` palette, teal accent for primary actions only, calmer typography, vector icons on main actions and navigation, dark menus/tooltips/scrollbars, active-tile outline).
+- Preview tile headers adapt to the tile width, dropping low-priority buttons instead of overlapping in the nine-way grid.
 - ONVIF device reads now run through a bounded queue (max 4 concurrent); queued cards show "排队等待读取…". Connection tests use the same queue.
 - Saving default or per-camera credentials (and resetting an override) automatically re-reads devices that failed or were never read.
 - Snapshots default to a timestamped, filesystem-safe file name in the last-used folder, and capture the frame at click time.

@@ -1,11 +1,13 @@
 <div align="center">
 
+<img src="docs/images/logo.png" width="112" alt="ONVIF Deck 图标">
+
 # ONVIF Deck
 
 **面向 macOS、Windows 与 Linux 的轻量级 ONVIF 摄像头发现、多镜头码流诊断与自愈式多路 RTSP 预览工作台。**
 
 [![CI](https://github.com/IceBigPig/ONVIF-Deck/actions/workflows/ci.yml/badge.svg)](https://github.com/IceBigPig/ONVIF-Deck/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/IceBigPig/ONVIF-Deck?color=1672e8&label=Release)](https://github.com/IceBigPig/ONVIF-Deck/releases/latest)
+[![Release](https://img.shields.io/github/v/release/IceBigPig/ONVIF-Deck?color=14b8a6&label=Release)](https://github.com/IceBigPig/ONVIF-Deck/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10--3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Qt](https://img.shields.io/badge/UI-PySide6%20%2F%20Qt6-41CD52?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-0f172a)](https://github.com/IceBigPig/ONVIF-Deck/releases)
@@ -49,7 +51,13 @@
 - **工作现场自动恢复**：手动添加的摄像头与上次的预览墙布局（画面位置 + 码流选择）会被记住，下次启动后设备一就绪即自动回到原位。
 - **防账号锁定**：RTSP 认证失败时不再自动反复重连，避免触发摄像头“多次密码错误锁定账号”，并提示前往凭据管理更新。
 
-### 4. 系统级凭据安全与工程化交付
+### 4. 预览即控：PTZ 云台控制面板
+- **与监看墙一体**：单击任意画面即设为“当前画面”（青色描边）；支持 ONVIF PTZ 的设备会在画面标题栏显示摇杆按钮、在设备卡片显示“云台”徽标，右侧面板自动绑定到该画面的设备与码流 Profile。
+- **按住即转的八向圆盘**：按住扇区持续转动（ONVIF `ContinuousMove`），拖动到相邻扇区即时换向，松开立即停止；中心按钮一键回原点。变倍 `+ / −`、近/远对焦（Imaging 服务）同样“按住生效、松开停止”，并提供 10 档速度调节。
+- **预置位管理**：列出、双击转到、以自定义名称保存当前位置、删除预置位。
+- **键盘与安全**：方向键转动、`+ / −` 变倍、`Home` 回原点；转动指令在后台线程合并发送，停止指令保证送达，窗口失焦、收起面板或切换画面时自动停止，避免云台“跑飞”。
+
+### 5. 系统级凭据安全与工程化交付
 - **统一双栏凭据工作区**：左侧直观列出“全局默认账号”与全部摄像头（标明“继承默认”/“专用凭据”），右侧一键保存、测试连接或“恢复使用默认账号”。
 - **保存即自动重试**：更新默认或专用凭据后，读取失败的设备会自动重新读取，预览墙中失败/超时的画面也会使用新凭据重连。
 - **有序并发读取**：大量设备同时上线时最多并行读取 4 台，其余排队，避免瞬间占满网络与线程。
@@ -116,13 +124,17 @@ onvif-deck
 | 拖拽预览位标题栏 → 另一预览位 | 互换或移动两个预览画面的位置 |
 | 双击预览画面 | 锁定当前镜头通道并切换至主码流聚焦 / 恢复分屏 |
 | 右键设备卡片 | 加入预览、重新读取、复制设备信息 / IP 地址、从列表移除 |
+| 单击预览画面 | 设为当前画面，并将云台面板绑定到该画面 |
+| `←` `→` `↑` `↓`（按住） | 云台转动（实时预览页，且未在输入框中输入时） |
+| `+` / `−`（按住） | 云台变倍放大 / 缩小 |
+| `Home` | 云台回到原点 |
 
 ## 协议说明、安全机制与边界
 
 - **凭据存储**：macOS 使用“钥匙串访问”，Windows 使用“凭据管理器”，Linux 使用 Secret Service / KWallet；普通配置仅记录用户名、标签与绑定关系，绝不落盘明文密码。
 - **剪贴板安全**：界面中 RTSP 地址默认脱敏显示；复制操作会按设计写入 URL 编码后的账号密码以便直接粘贴到 VLC / ffplay，使用后请注意及时清理剪贴板，勿粘贴到 Issue 或群聊。
 - **网络与组播边界**：WS-Discovery 使用 UDP `239.255.255.250:3702`，访客 Wi-Fi、AP 隔离、VLAN 与防火墙可能拦截扫描，可改用“手动添加摄像头”。
-- **只读与 TLS 说明**：工具仅调用只读 ONVIF 接口，不修改摄像头配置；为兼容局域网设备常见的自签名证书，默认跳过摄像头 TLS 证书校验，请勿添加不可信公网 URL。
+- **写操作与 TLS 说明**：设备发现与码流诊断只调用只读 ONVIF 接口；唯一会改变摄像头状态的是你主动触发的云台操作（转动、保存/删除预置位）。为兼容局域网设备常见的自签名证书，默认跳过摄像头 TLS 证书校验，请勿添加不可信公网 URL。
 
 安全反馈与部署建议请见 [SECURITY.md](SECURITY.md)。
 

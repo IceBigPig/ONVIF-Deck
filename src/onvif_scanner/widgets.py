@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .branding import paint_logo
+
 
 @dataclass(slots=True)
 class LogEntry:
@@ -68,12 +70,12 @@ class StyledComboBox(QComboBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.isEnabled():
-            color = QColor("#64748b" if self._dark else "#94a3b8")
-            color.setAlpha(130)
-        elif self._dark:
-            color = QColor("#cbd5e1")
+            color = QColor("#5b6673")
+            color.setAlpha(150)
+        elif self.underMouse():
+            color = QColor("#e6edf3")
         else:
-            color = QColor("#475569")
+            color = QColor("#8b98a5")
         cx = self.width() - 14.0
         cy = self.height() / 2.0 + 0.5
         chevron = QPolygonF(
@@ -100,11 +102,11 @@ class StatusDot(QWidget):
     """Crisp status indicator with animated pulsing halo when working."""
 
     _COLORS = {
-        "online": "#16a34a",
-        "working": "#2563eb",
-        "paused": "#d97706",
-        "error": "#dc2626",
-        "idle": "#64748b",
+        "online": "#34d399",
+        "working": "#38bdf8",
+        "paused": "#fbbf24",
+        "error": "#f87171",
+        "idle": "#5b6673",
     }
 
     def __init__(self, state: str = "idle", parent: QWidget | None = None) -> None:
@@ -207,14 +209,14 @@ class ScanProgressBar(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(0, 0, self.width(), self.height())
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#e2e8f0"))
+        painter.setBrush(QColor("#18212b"))
         painter.drawRoundedRect(rect, 2, 2)
 
         fill_width = max(8.0, rect.width() * min(1.0, max(0.0, self._progress)))
         fill_rect = QRectF(0, 0, fill_width, rect.height())
         gradient = QLinearGradient(0, 0, fill_rect.right(), 0)
-        gradient.setColorAt(0.0, QColor("#38bdf8"))
-        gradient.setColorAt(1.0, QColor("#1672e8"))
+        gradient.setColorAt(0.0, QColor("#0ea5e9"))
+        gradient.setColorAt(1.0, QColor("#2dd4bf"))
         painter.setBrush(gradient)
         painter.drawRoundedRect(fill_rect, 2, 2)
         painter.end()
@@ -224,10 +226,10 @@ class ToastBanner(QWidget):
     """Non-blocking animated floating pill notification."""
 
     _PALETTES = {
-        "info": ("#0f172a", "#38bdf8", "#f8fafc"),
-        "success": ("#064e3b", "#34d399", "#ecfdf5"),
-        "warning": ("#78350f", "#fbbf24", "#fffbeb"),
-        "error": ("#7f1d1d", "#f87171", "#fef2f2"),
+        "info": ("#17202a", "#38bdf8", "#e6edf3"),
+        "success": ("#122421", "#34d399", "#e6edf3"),
+        "warning": ("#2a2114", "#fbbf24", "#fdf6e3"),
+        "error": ("#2a1517", "#f87171", "#fdecec"),
     }
 
     def __init__(self, parent: QWidget) -> None:
@@ -308,7 +310,13 @@ class ToastBanner(QWidget):
         painter.setOpacity(self._opacity)
 
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        painter.setPen(QPen(QColor(255, 255, 255, 36), 1))
+        # soft drop shadow, tinted hairline border in the tone colour
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 70))
+        painter.drawRoundedRect(rect.translated(0, 2), rect.height() / 2.0, rect.height() / 2.0)
+        border = QColor(dot_hex)
+        border.setAlpha(90)
+        painter.setPen(QPen(border, 1))
         painter.setBrush(QColor(bg_hex))
         painter.drawRoundedRect(rect, rect.height() / 2.0, rect.height() / 2.0)
 
@@ -330,44 +338,38 @@ class ToastBanner(QWidget):
 
 
 class _BrandMark(QWidget):
-    """Mini vector camera-wall logo mark rendered in the sidebar."""
+    """Sidebar logo, painted from the shared vector brand mark."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(32, 32)
+        self.setFixedSize(36, 36)
 
     def paintEvent(self, _event: object) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        grad = QLinearGradient(0, 0, 32, 32)
-        grad.setColorAt(0.0, QColor("#2563eb"))
-        grad.setColorAt(1.0, QColor("#0284c7"))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(grad)
-        painter.drawRoundedRect(QRectF(1, 1, 30, 30), 8, 8)
-
-        painter.setPen(QPen(QColor(255, 255, 255, 190), 1.4))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(7, 7, 18, 18), 3.5, 3.5)
-        painter.drawLine(16, 7, 16, 25)
-        painter.drawLine(7, 16, 25, 16)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#ffffff"))
-        painter.drawEllipse(QPointF(16, 16), 3.4, 3.4)
-        painter.setBrush(QColor("#4ade80"))
-        painter.drawEllipse(QPointF(24, 8), 2.5, 2.5)
+        paint_logo(painter, QRectF(0, 0, self.width(), self.height()))
         painter.end()
 
 
 class _NavButton(QPushButton):
     """Sidebar nav row with optional right-aligned numeric badge."""
 
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, text: str, icon_name: str = "", parent: QWidget | None = None
+    ) -> None:
         super().__init__(text, parent)
         self.setObjectName("navButton")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(42)
+        self.setFixedHeight(40)
+        self._icon_name = icon_name
+        if icon_name:
+            self.setIconSize(QSize(17, 17))
+            self._refresh_icon(False)
+
+    def _refresh_icon(self, active: bool) -> None:
+        if self._icon_name:
+            self.setIcon(
+                make_vector_icon(self._icon_name, "#2dd4bf" if active else "#8b98a5", 17)
+            )
         self._badge_text = ""
         self._badge_tone = "neutral"
 
@@ -396,13 +398,11 @@ class _NavButton(QPushButton):
             pill_h,
         )
         if self._badge_tone == "error":
-            bg, fg = QColor("#dc2626"), QColor("#ffffff")
+            bg, fg = QColor("#3a1d21"), QColor("#fca5a5")
         elif self._badge_tone == "active":
-            bg, fg = QColor("#16a34a"), QColor("#ffffff")
-        elif self.property("active"):
-            bg, fg = QColor(255, 255, 255, 48), QColor("#ffffff")
+            bg, fg = QColor("#113a35"), QColor("#5eead4")
         else:
-            bg, fg = QColor("#1e293b"), QColor("#cbd5e1")
+            bg, fg = QColor("#1c2530"), QColor("#9aa7b4")
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(bg)
         painter.drawRoundedRect(rect, 9, 9)
@@ -419,7 +419,7 @@ class SidebarNav(QFrame):
     def __init__(self, version: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("sidebar")
-        self.setFixedWidth(202)
+        self.setFixedWidth(216)
         self._active_index = 0
         self._indicator_y = 0.0
         self._anim = QVariantAnimation(self)
@@ -428,7 +428,7 @@ class SidebarNav(QFrame):
         self._anim.valueChanged.connect(self._on_indicator_step)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 20, 14, 14)
+        layout.setContentsMargins(14, 18, 14, 14)
         layout.setSpacing(6)
 
         brand_row = QHBoxLayout()
@@ -438,7 +438,7 @@ class SidebarNav(QFrame):
         brand_text.setSpacing(1)
         brand_title = QLabel("ONVIF Deck")
         brand_title.setObjectName("brand")
-        brand_sub = QLabel("设备与码流工作台")
+        brand_sub = QLabel("摄像头监看工作台")
         brand_sub.setObjectName("brandSub")
         brand_text.addWidget(brand_title)
         brand_text.addWidget(brand_sub)
@@ -453,13 +453,13 @@ class SidebarNav(QFrame):
 
         self.buttons: list[_NavButton] = []
         items = (
-            "◉   设备发现",
-            "▣   实时预览",
-            "⚙   凭据管理",
-            "▤   运行日志",
+            ("设备发现", "radar"),
+            ("实时预览", "grid"),
+            ("凭据管理", "key"),
+            ("运行日志", "logs"),
         )
-        for index, label in enumerate(items):
-            btn = _NavButton(label, self)
+        for index, (label, icon_name) in enumerate(items):
+            btn = _NavButton(label, icon_name, self)
             btn.setProperty("active", index == 0)
             btn.clicked.connect(
                 lambda _checked=False, idx=index: self.nav_changed.emit(idx)
@@ -474,10 +474,10 @@ class SidebarNav(QFrame):
         card_layout = QVBoxLayout(status_card)
         card_layout.setContentsMargins(10, 9, 10, 9)
         card_layout.setSpacing(3)
-        status_top = QLabel("Media2 优先 · FFmpeg")
+        status_top = QLabel("ONVIF Media2 / Media1 · PTZ")
         status_top.setObjectName("sidebarStatusTitle")
         status_top.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        status_bottom = QLabel("RTSP TCP / UDP 自适应")
+        status_bottom = QLabel("FFmpeg 低延迟 · TCP/UDP 自适应")
         status_bottom.setObjectName("sidebarStatusSub")
         status_bottom.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(status_top)
@@ -504,6 +504,7 @@ class SidebarNav(QFrame):
         for btn_idx, btn in enumerate(self.buttons):
             is_active = btn_idx == index
             btn.setProperty("active", is_active)
+            btn._refresh_icon(is_active)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
             btn.update()
@@ -544,9 +545,9 @@ class SidebarNav(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         path = QPainterPath()
-        pill_rect = QRectF(5, y + 8, 4, max(12.0, h - 16))
-        path.addRoundedRect(pill_rect, 2, 2)
-        painter.fillPath(path, QColor("#38bdf8"))
+        pill_rect = QRectF(3, y + 10, 3, max(12.0, h - 20))
+        path.addRoundedRect(pill_rect, 1.5, 1.5)
+        painter.fillPath(path, QColor("#2dd4bf"))
         painter.end()
 
 
@@ -661,6 +662,96 @@ def make_vector_icon(name: str, color: str = "#e2e8f0", size: int = 16) -> QIcon
     elif name == "close":
         painter.drawLine(QPointF(4.0, 4.0), QPointF(12.0, 12.0))
         painter.drawLine(QPointF(12.0, 4.0), QPointF(4.0, 12.0))
+    elif name == "radar":
+        painter.drawEllipse(QRectF(2.0, 2.0, 12.0, 12.0))
+        painter.drawEllipse(QRectF(5.0, 5.0, 6.0, 6.0))
+        painter.drawLine(QPointF(8.0, 8.0), QPointF(12.6, 3.4))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(c)
+        painter.drawEllipse(QPointF(8.0, 8.0), 1.3, 1.3)
+    elif name == "grid":
+        for gx, gy in ((2.5, 2.5), (8.8, 2.5), (2.5, 8.8), (8.8, 8.8)):
+            painter.drawRoundedRect(QRectF(gx, gy, 4.7, 4.7), 1.2, 1.2)
+    elif name == "key":
+        painter.drawEllipse(QRectF(2.2, 5.2, 5.6, 5.6))
+        painter.drawLine(QPointF(7.8, 8.0), QPointF(13.8, 8.0))
+        painter.drawLine(QPointF(11.6, 8.0), QPointF(11.6, 10.6))
+        painter.drawLine(QPointF(13.6, 8.0), QPointF(13.6, 10.0))
+    elif name == "logs":
+        painter.drawRoundedRect(QRectF(2.6, 2.2, 10.8, 11.6), 1.8, 1.8)
+        for ly in (5.6, 8.0, 10.4):
+            painter.drawLine(QPointF(5.2, ly), QPointF(10.8, ly))
+    elif name == "joystick":
+        painter.drawEllipse(QRectF(2.0, 2.0, 12.0, 12.0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(c)
+        painter.drawEllipse(QPointF(8.0, 8.0), 2.2, 2.2)
+        for tri in (
+            ((8.0, 3.4), (6.6, 5.2), (9.4, 5.2)),
+            ((8.0, 12.6), (6.6, 10.8), (9.4, 10.8)),
+            ((3.4, 8.0), (5.2, 6.6), (5.2, 9.4)),
+            ((12.6, 8.0), (10.8, 6.6), (10.8, 9.4)),
+        ):
+            painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in tri]))
+    elif name in ("up", "down", "left", "right", "up-left", "up-right", "down-left", "down-right"):
+        angles = {
+            "up": 0, "up-right": 45, "right": 90, "down-right": 135,
+            "down": 180, "down-left": 225, "left": 270, "up-left": 315,
+        }
+        painter.translate(8.0, 8.0)
+        painter.rotate(angles[name])
+        pen.setWidthF(1.9)
+        painter.setPen(pen)
+        painter.drawPolyline(
+            QPolygonF([QPointF(-4.0, 2.0), QPointF(0.0, -2.2), QPointF(4.0, 2.0)])
+        )
+    elif name == "plus":
+        painter.drawLine(QPointF(8.0, 3.0), QPointF(8.0, 13.0))
+        painter.drawLine(QPointF(3.0, 8.0), QPointF(13.0, 8.0))
+    elif name == "minus":
+        painter.drawLine(QPointF(3.0, 8.0), QPointF(13.0, 8.0))
+    elif name == "home":
+        painter.drawPolyline(
+            QPolygonF([QPointF(2.5, 8.0), QPointF(8.0, 2.8), QPointF(13.5, 8.0)])
+        )
+        painter.drawPolyline(
+            QPolygonF(
+                [QPointF(4.2, 6.8), QPointF(4.2, 13.2), QPointF(11.8, 13.2), QPointF(11.8, 6.8)]
+            )
+        )
+    elif name == "bookmark":
+        painter.drawPolygon(
+            QPolygonF(
+                [QPointF(4.2, 2.6), QPointF(11.8, 2.6), QPointF(11.8, 13.4),
+                 QPointF(8.0, 10.6), QPointF(4.2, 13.4)]
+            )
+        )
+    elif name == "trash":
+        painter.drawLine(QPointF(2.8, 4.4), QPointF(13.2, 4.4))
+        painter.drawLine(QPointF(6.4, 4.4), QPointF(6.8, 2.6))
+        painter.drawLine(QPointF(6.8, 2.6), QPointF(9.2, 2.6))
+        painter.drawLine(QPointF(9.2, 2.6), QPointF(9.6, 4.4))
+        painter.drawPolyline(
+            QPolygonF(
+                [QPointF(4.2, 4.4), QPointF(5.0, 13.4), QPointF(11.0, 13.4), QPointF(11.8, 4.4)]
+            )
+        )
+    elif name == "focus":
+        for a, b, cx_, cy_ in ((2.6, 2.6, 1, 1), (13.4, 2.6, -1, 1), (2.6, 13.4, 1, -1), (13.4, 13.4, -1, -1)):
+            painter.drawLine(QPointF(a, b), QPointF(a + 3.0 * cx_, b))
+            painter.drawLine(QPointF(a, b), QPointF(a, b + 3.0 * cy_))
+        painter.drawEllipse(QRectF(5.6, 5.6, 4.8, 4.8))
+    elif name == "scan":
+        painter.drawArc(QRectF(2.5, 2.5, 11.0, 11.0), 30 * 16, 300 * 16)
+        painter.drawLine(QPointF(8.0, 8.0), QPointF(12.0, 4.6))
+    elif name == "add":
+        painter.drawRoundedRect(QRectF(2.5, 2.5, 11.0, 11.0), 2.4, 2.4)
+        painter.drawLine(QPointF(8.0, 5.2), QPointF(8.0, 10.8))
+        painter.drawLine(QPointF(5.2, 8.0), QPointF(10.8, 8.0))
+    elif name == "stop":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(c)
+        painter.drawRoundedRect(QRectF(4.0, 4.0, 8.0, 8.0), 1.6, 1.6)
 
     painter.end()
     pixmap.setDevicePixelRatio(2.0)

@@ -22,7 +22,9 @@ else:
     hiddenimports = ["keyring.backends.SecretService", "keyring.backends.kwallet"]
     bundle_name = "ONVIF-Deck"
 
-datas = []
+icons_dir = project_root / "packaging" / "icons"
+exe_icon = str(icons_dir / "onvif-deck.ico") if sys.platform == "win32" else None
+datas = [(str(icons_dir / "onvif-deck.png"), "onvif_scanner/assets")]
 binaries = []
 collected = collect_all("imageio_ffmpeg")
 datas += collected[0]
@@ -67,6 +69,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=exe_icon,
 )
 collection = COLLECT(
     exe,
@@ -82,7 +85,7 @@ if sys.platform == "darwin":
     app = BUNDLE(
         collection,
         name=f"{bundle_name}.app",
-        icon=None,
+        icon=str(icons_dir / "onvif-deck.icns"),
         bundle_identifier="io.github.icebigpig.onvif-deck",
         info_plist={
             "CFBundleDisplayName": "ONVIF Deck",

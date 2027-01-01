@@ -154,6 +154,18 @@ jobs:
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           mkdir -p dist/release
+          cp packaging/icons/onvif-deck.png dist/ONVIF-Deck/onvif-deck.png
+          cat > dist/ONVIF-Deck/onvif-deck.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=ONVIF Deck
+          Comment=ONVIF camera discovery, stream inspection and multi-view RTSP preview
+          Exec=ONVIF-Deck
+          Icon=onvif-deck
+          Categories=AudioVideo;Video;Network;
+          Terminal=false
+          DESKTOP
+          sed -i 's/^          //' dist/ONVIF-Deck/onvif-deck.desktop
           tar -czf "dist/release/ONVIF-Deck-${RELEASE_TAG}-Linux-x64.tar.gz" -C dist ONVIF-Deck
       - uses: actions/upload-artifact@v6
         with:

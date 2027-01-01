@@ -10,7 +10,16 @@ import argparse
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QTemporaryDir, QTimer
+from PySide6.QtCore import (
+    QObject,
+    QPointF,
+    QRectF,
+    QSettings,
+    Qt,
+    QTemporaryDir,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -29,9 +38,69 @@ from onvif_scanner.models import (
     DeviceDetails,
     DeviceInformation,
     DiscoveredDevice,
+    PtzPreset,
     StreamProfile,
 )
 from onvif_scanner.ui import MainWindow
+
+
+class DemoPtzWorker(QObject):
+    """Offline stand-in for :class:`onvif_scanner.workers.PtzWorker`.
+
+    It keeps presets in memory so the PTZ panel can be reviewed without a
+    camera; movement commands are only logged.
+    """
+
+    presets_ready = Signal(list)
+    command_failed = Signal(str)
+    command_ok = Signal(str)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.presets = [
+            PtzPreset("1", "入口闸机"),
+            PtzPreset("2", "东侧车道"),
+            PtzPreset("3", "访客车位"),
+            PtzPreset("4", "充电桩区域"),
+        ]
+        self.commands: list[tuple[object, ...]] = []
+
+    def move(self, profile_token: str, pan: float, tilt: float, zoom: float) -> None:
+        self.commands.append(("move", profile_token, pan, tilt, zoom))
+
+    def stop(self, profile_token: str) -> None:
+        self.commands.append(("stop", profile_token))
+
+    def focus(self, video_source_token: str, speed: float) -> None:
+        self.commands.append(("focus", video_source_token, speed))
+
+    def focus_stop(self, video_source_token: str) -> None:
+        self.commands.append(("focus_stop", video_source_token))
+
+    def refresh_presets(self, _profile_token: str) -> None:
+        self.presets_ready.emit(list(self.presets))
+
+    def goto_preset(self, _profile_token: str, token: str) -> None:
+        self.command_ok.emit(f"已转到预置位 {token}（演示）")
+
+    def set_preset(self, profile_token: str, name: str) -> None:
+        self.presets.append(PtzPreset(str(len(self.presets) + 1), name))
+        self.command_ok.emit(f"已保存预置位 {name}（演示）")
+        self.refresh_presets(profile_token)
+
+    def remove_preset(self, profile_token: str, token: str) -> None:
+        self.presets = [p for p in self.presets if p.token != token]
+        self.command_ok.emit(f"已删除预置位 {token}（演示）")
+        self.refresh_presets(profile_token)
+
+    def goto_home(self, _profile_token: str) -> None:
+        self.command_ok.emit("已回到原点位置（演示）")
+
+    def set_home(self, _profile_token: str) -> None:
+        self.command_ok.emit("已将当前位置设为原点（演示）")
+
+    def shutdown(self, _timeout: float = 1.5) -> None:
+        self.commands.append(("shutdown",))
 
 
 class MemoryVault:
@@ -61,6 +130,7 @@ def make_stream(
     height: int,
     fps: float,
     bitrate: int,
+    ptz: bool = False,
 ) -> StreamProfile:
     channel_number = token.split("-")[0].removeprefix("ch")
     stream_number = "01" if role == "主码流" else "02"
@@ -78,6 +148,7 @@ def make_stream(
         rtsp_uri=f"rtsp://{host}/Streaming/Channels/{channel_number}{stream_number}",
         channel_label=channel,
         stream_role=role,
+        ptz_config_token="ptz-config-1" if ptz else "",
     )
 
 
@@ -88,6 +159,7 @@ def make_device(
     model: str,
     streams: list[StreamProfile],
     protocol: str = "Media2",
+    ptz: bool = False,
 ) -> tuple[str, DiscoveredDevice, DeviceDetails]:
     host = f"192.0.2.{10 + number}"
     key = f"urn:uuid:onvif-deck-demo-{number}"
@@ -112,6 +184,8 @@ def make_device(
         streams=streams,
         media_service_url=f"http://{host}/onvif/{'media2' if protocol == 'Media2' else 'media_service'}",
         media_protocol=protocol,
+        ptz_service_url=f"http://{host}/onvif/ptz_service" if ptz else "",
+        imaging_service_url=f"http://{host}/onvif/imaging_service" if ptz else "",
     )
     return key, device, details
 
@@ -144,22 +218,23 @@ def demo_devices() -> list[tuple[str, DiscoveredDevice, DeviceDetails]]:
             [
                 make_stream(
                     hosts[1], "ch1-main", "sensor-wide", "通道 1 · 广角",
-                    "主码流", "H265", 2560, 1440, 25, 4096,
+                    "主码流", "H265", 2560, 1440, 25, 4096, ptz=True,
                 ),
                 make_stream(
                     hosts[1], "ch1-sub", "sensor-wide", "通道 1 · 广角",
-                    "子码流", "H264", 640, 360, 15, 768,
+                    "子码流", "H264", 640, 360, 15, 768, ptz=True,
                 ),
                 make_stream(
                     hosts[1], "ch2-main", "sensor-tele", "通道 2 · 长焦",
-                    "主码流", "H265", 1920, 1080, 25, 3072,
+                    "主码流", "H265", 1920, 1080, 25, 3072, ptz=True,
                 ),
                 make_stream(
                     hosts[1], "ch2-sub", "sensor-tele", "通道 2 · 长焦",
-                    "子码流", "H264", 640, 360, 15, 640,
+                    "子码流", "H264", 640, 360, 15, 640, ptz=True,
                 ),
             ],
             protocol="Media2",
+            ptz=True,
         ),
         make_device(
             2,
@@ -361,6 +436,7 @@ def demo_frame(
 
 
 def populate_window(window: MainWindow) -> None:
+    window.ptz_worker_factory = lambda _key, _details, _cred: DemoPtzWorker(window)
     default_cred = Credential(
         profile_id=DEFAULT_PROFILE,
         label="默认摄像头账号",
@@ -450,6 +526,10 @@ def populate_window(window: MainWindow) -> None:
             preferred_token=substream.token,
             state_text="演示画面 · TCP",
         )
+
+    # Bind the PTZ panel to the Parking PTZ tile so the screenshot shows it live.
+    window.video_wall.set_active_tile(window.video_wall.tiles[1])
+    window.set_ptz_panel_visible(True)
 
     # Select Parking PTZ on the credentials page to showcase custom override + reset button
     window.credential_target_list.select_target(ptz_key)

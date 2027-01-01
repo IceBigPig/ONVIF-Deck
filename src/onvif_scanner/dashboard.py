@@ -5,7 +5,16 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QMimeData, QRectF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QMimeData,
+    QRectF,
+    QSettings,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -342,8 +351,13 @@ class DeviceCard(QFrame):
         )
         self.stream_badge = QLabel("待读取")
         self.stream_badge.setObjectName("badge")
+        self.ptz_badge = QLabel("云台")
+        self.ptz_badge.setObjectName("ptzBadge")
+        self.ptz_badge.setToolTip("设备支持 PTZ 云台控制")
+        self.ptz_badge.hide()
         top.addWidget(self.status_dot)
         top.addWidget(self.name_label, 1)
+        top.addWidget(self.ptz_badge)
         top.addWidget(self.stream_badge)
         layout.addLayout(top)
 
@@ -373,7 +387,7 @@ class DeviceCard(QFrame):
         )
         self.read_button = QToolButton()
         self.read_button.setObjectName("inlineCopyBtn")
-        self.read_button.setIcon(make_vector_icon("refresh", "#334155", 14))
+        self.read_button.setIcon(make_vector_icon("refresh", "#9aa7b4", 14))
         self.read_button.setIconSize(QSize(14, 14))
         self.read_button.setFixedSize(28, 26)
         self.read_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -449,6 +463,7 @@ class DeviceCard(QFrame):
         self.model_label.setToolTip(info.title or "ONVIF 设备")
         channels = self.channel_count()
         self.stream_badge.setText(f"{channels} 通道 · {len(details.streams)} 码流")
+        self.ptz_badge.setVisible(details.supports_ptz)
         self.set_status(f"在线 · {details.media_protocol}", error=False, working=False)
 
     def mousePressEvent(self, event: object) -> None:
@@ -620,7 +635,7 @@ class CopyField(QFrame):
         self.value_label.setWordWrap(True)
         self.copy_button = QToolButton()
         self.copy_button.setObjectName("inlineCopyBtn")
-        self.copy_button.setIcon(make_vector_icon("copy", "#475569", 14))
+        self.copy_button.setIcon(make_vector_icon("copy", "#9aa7b4", 14))
         self.copy_button.setIconSize(QSize(14, 14))
         self.copy_button.setFixedSize(26, 26)
         self.copy_button.setToolTip(f"复制{label}")
@@ -640,7 +655,7 @@ class CopyField(QFrame):
         if not value or value == "-":
             return
         copy_text(value)
-        self.copy_button.setIcon(make_vector_icon("check", "#15803d", 14))
+        self.copy_button.setIcon(make_vector_icon("check", "#34d399", 14))
         self.copy_button.setProperty("copied", True)
         self.copy_button.style().unpolish(self.copy_button)
         self.copy_button.style().polish(self.copy_button)
@@ -648,7 +663,7 @@ class CopyField(QFrame):
         self.copied.emit(f"已复制{self._label}")
 
     def _reset_icon(self) -> None:
-        self.copy_button.setIcon(make_vector_icon("copy", "#475569", 14))
+        self.copy_button.setIcon(make_vector_icon("copy", "#9aa7b4", 14))
         self.copy_button.setProperty("copied", False)
         self.copy_button.style().unpolish(self.copy_button)
         self.copy_button.style().polish(self.copy_button)
@@ -767,9 +782,14 @@ class DeviceInspector(QFrame):
         self.channel_badge = QLabel("")
         self.channel_badge.setObjectName("badge")
         self.channel_badge.hide()
+        self.ptz_badge = QLabel("PTZ 云台")
+        self.ptz_badge.setObjectName("ptzBadge")
+        self.ptz_badge.setToolTip("支持云台控制：加入预览后可在右侧面板操作方向、变倍与预置位")
+        self.ptz_badge.hide()
         title_row.addWidget(self.title_label)
         title_row.addWidget(self.protocol_badge)
         title_row.addWidget(self.channel_badge)
+        title_row.addWidget(self.ptz_badge)
         title_row.addStretch(1)
         self.subtitle_label = QLabel("从左侧设备列表查看完整 ONVIF 与码流信息")
         self.subtitle_label.setObjectName("muted")
@@ -933,9 +953,11 @@ class DeviceInspector(QFrame):
             self.protocol_badge.show()
             self.channel_badge.setText(f"{channels} 通道 · {len(details.streams)} 码流")
             self.channel_badge.show()
+            self.ptz_badge.setVisible(details.supports_ptz)
         else:
             self.protocol_badge.hide()
             self.channel_badge.hide()
+            self.ptz_badge.hide()
 
         self.fields["name"].set_value(device.display_name)
         self.fields["ip"].set_value(device.host)
@@ -956,6 +978,7 @@ class DeviceInspector(QFrame):
         self.subtitle_label.setText("从左侧设备列表查看完整 ONVIF 与码流信息")
         self.protocol_badge.hide()
         self.channel_badge.hide()
+        self.ptz_badge.hide()
         self._populate_streams([])
         self.scroll.setVisible(False)
         self.empty_state.setVisible(True)
@@ -1522,6 +1545,8 @@ class VideoTile(QFrame):
     tile_swap_requested = Signal(int, int)
     state_changed = Signal()
     feedback = Signal(str, str)
+    activated = Signal(object)  # user clicked/pressed inside the tile
+    ptz_requested = Signal(object)
 
     def __init__(self, index: int) -> None:
         super().__init__()
@@ -1576,6 +1601,8 @@ class VideoTile(QFrame):
         self.reconnect_button = self._tile_tool_btn("refresh", "重新连接")
         self.copy_button = self._tile_tool_btn("copy", "复制 RTSP 地址（含凭据）")
         self.snapshot_button = self._tile_tool_btn("camera", "保存当前画面")
+        self.ptz_button = self._tile_tool_btn("joystick", "云台控制 (PTZ)")
+        self.ptz_button.hide()
         self.maximize_button = self._tile_tool_btn("maximize", "聚焦 / 恢复分屏")
         self.close_button = self._tile_tool_btn("close", "关闭此预览")
 
@@ -1586,6 +1613,7 @@ class VideoTile(QFrame):
         header_layout.addWidget(self.reconnect_button)
         header_layout.addWidget(self.copy_button)
         header_layout.addWidget(self.snapshot_button)
+        header_layout.addWidget(self.ptz_button)
         header_layout.addWidget(self.maximize_button)
         header_layout.addWidget(self.close_button)
         outer.addWidget(self.header)
@@ -1636,7 +1664,10 @@ class VideoTile(QFrame):
         self.snapshot_button.clicked.connect(self.save_snapshot)
         self.maximize_button.clicked.connect(lambda: self.maximize_requested.emit(self))
         self.close_button.clicked.connect(lambda: self.remove_requested.emit(self))
+        self.ptz_button.clicked.connect(lambda: self.ptz_requested.emit(self))
         self.surface.retry_requested.connect(self.retry_now)
+        self.surface.installEventFilter(self)
+        self.header.installEventFilter(self)
         self.customContextMenuRequested.connect(self._context_menu)
         self._set_controls_enabled(False)
 
@@ -1654,18 +1685,52 @@ class VideoTile(QFrame):
     def set_compact(self, compact: bool) -> None:
         self._compact = compact
         self.header.setFixedHeight(34 if compact else 40)
-        self.copy_button.setVisible(not compact)
-        self.snapshot_button.setVisible(not compact)
-        self.stream_combo.setMinimumWidth(112 if compact else 156)
+        self.stream_combo.setMinimumWidth(96 if compact else 156)
         self.stream_combo.setMaximumWidth(152 if compact else 214)
         btn_size = 22 if compact else 26
         for btn in (
             self.pause_button,
             self.reconnect_button,
+            self.ptz_button,
             self.maximize_button,
             self.close_button,
         ):
             btn.setFixedSize(btn_size, btn_size)
+        self._apply_header_density()
+
+    def _apply_header_density(self) -> None:
+        """Drop low-priority header controls when the tile gets narrow, so the
+        remaining ones never overlap (e.g. nine-way wall beside the PTZ dock)."""
+        width = self.width()
+        roomy = not self._compact and width >= 520
+        self.copy_button.setVisible(roomy)
+        self.snapshot_button.setVisible(roomy)
+        self.reconnect_button.setVisible(width >= 340)
+        self.stream_combo.setVisible(width >= 270)
+
+    def resizeEvent(self, event: object) -> None:
+        super().resizeEvent(event)
+        self._apply_header_density()
+
+    def eventFilter(self, watched: object, event: object) -> bool:
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.activated.emit(self)
+        return super().eventFilter(watched, event)
+
+    def mousePressEvent(self, event: object) -> None:
+        self.activated.emit(self)
+        super().mousePressEvent(event)
+
+    def set_active(self, active: bool) -> None:
+        if bool(self.property("active")) == active:
+            return
+        self.setProperty("active", active)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def supports_ptz(self) -> bool:
+        return bool(self.details and self.details.supports_ptz)
 
     def set_decode_budget(self, max_width: int, max_fps: float) -> None:
         self._max_width = max_width
@@ -1679,6 +1744,7 @@ class VideoTile(QFrame):
         self.snapshot_button.setEnabled(enabled)
         self.maximize_button.setEnabled(enabled)
         self.close_button.setEnabled(enabled)
+        self.ptz_button.setVisible(enabled and self.supports_ptz())
 
     def _populate_combo(
         self, details: DeviceDetails, prefer_substream: bool, preferred_token: str
@@ -2263,6 +2329,8 @@ class VideoWall(QFrame):
     device_dropped = Signal(str, object)
     wall_status_changed = Signal(int, int, int)  # active, failed, visible
     feedback = Signal(str, str)
+    tile_activated = Signal(object)  # VideoTile | None; re-emitted when it changes
+    ptz_requested = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -2273,6 +2341,7 @@ class VideoWall(QFrame):
         self.tiles = [VideoTile(index) for index in range(9)]
         self.mode = 4
         self.focused_tile: VideoTile | None = None
+        self.active_tile: VideoTile | None = None
         for tile in self.tiles:
             tile.log_message.connect(self.log_message)
             tile.remove_requested.connect(self._remove_tile)
@@ -2281,7 +2350,35 @@ class VideoWall(QFrame):
             tile.tile_swap_requested.connect(self.swap_tiles)
             tile.state_changed.connect(self._emit_status)
             tile.feedback.connect(self.feedback)
+            tile.activated.connect(self.set_active_tile)
+            tile.ptz_requested.connect(self._on_tile_ptz_requested)
+            tile.state_changed.connect(lambda t=tile: self._tile_changed(t))
+            tile.stream_combo.currentIndexChanged.connect(
+                lambda _i, t=tile: self._tile_changed(t)
+            )
         self.set_mode(4)
+
+    def set_active_tile(self, tile: VideoTile | None) -> None:
+        if tile is not None and tile not in self.visible_tiles():
+            tile = None
+        previous = self.active_tile
+        self.active_tile = tile
+        for candidate in self.tiles:
+            candidate.set_active(candidate is tile and tile.details is not None)
+        if previous is not tile:
+            self.tile_activated.emit(tile)
+
+    def _tile_changed(self, tile: VideoTile) -> None:
+        if self.active_tile is None and tile.details is not None and tile in self.visible_tiles():
+            self.set_active_tile(tile)
+            return
+        if tile is self.active_tile:
+            tile.set_active(tile.details is not None)
+            self.tile_activated.emit(tile)
+
+    def _on_tile_ptz_requested(self, tile: VideoTile) -> None:
+        self.set_active_tile(tile)
+        self.ptz_requested.emit(tile)
 
     def visible_tiles(self) -> list[VideoTile]:
         if self.focused_tile:
@@ -2331,6 +2428,8 @@ class VideoWall(QFrame):
             self.grid.setRowStretch(r, 1)
         for c in range(columns):
             self.grid.setColumnStretch(c, 1)
+        if self.active_tile is not None and self.active_tile not in self.visible_tiles():
+            self.set_active_tile(None)
         self._emit_status()
 
     def add_device(
@@ -2439,6 +2538,7 @@ class VideoWall(QFrame):
         self.grid.addWidget(tile, 0, 0)
         self.grid.setRowStretch(0, 1)
         self.grid.setColumnStretch(0, 1)
+        self.set_active_tile(tile)
         self._emit_status()
 
     def exit_focus(self) -> bool:

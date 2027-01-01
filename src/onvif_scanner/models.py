@@ -101,6 +101,9 @@ class StreamProfile:
     lens_hint: str = ""
     stream_role: str = ""
     error: str = ""
+    # Token of the PTZConfiguration bound to this profile ("" when none).
+    # The video source token used for Imaging/focus is ``source_token``.
+    ptz_config_token: str = ""
 
     @property
     def resolution(self) -> str:
@@ -110,6 +113,10 @@ class StreamProfile:
     def quality_score(self) -> tuple[int, int, float]:
         return (self.width * self.height, self.bitrate_kbps, self.frame_rate)
 
+    @property
+    def has_ptz(self) -> bool:
+        return bool(self.ptz_config_token)
+
 
 @dataclass(slots=True)
 class DeviceDetails:
@@ -118,3 +125,25 @@ class DeviceDetails:
     streams: list[StreamProfile]
     media_service_url: str = ""
     media_protocol: str = "Media1"
+    ptz_service_url: str = ""
+    imaging_service_url: str = ""
+
+    @property
+    def supports_ptz(self) -> bool:
+        return bool(self.ptz_service_url) and any(
+            stream.has_ptz for stream in self.streams
+        )
+
+    @property
+    def supports_focus(self) -> bool:
+        return bool(self.imaging_service_url)
+
+
+@dataclass(slots=True)
+class PtzPreset:
+    token: str
+    name: str
+
+    @property
+    def display_name(self) -> str:
+        return self.name or self.token

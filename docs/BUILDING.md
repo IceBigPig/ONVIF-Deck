@@ -13,6 +13,24 @@ QT_QPA_PLATFORM=offscreen pytest -q
 
 PyInstaller is platform-specific. Build macOS bundles on macOS, Windows bundles on Windows, and Linux bundles on Linux. The checked-in spec (`packaging/onvif-deck.spec`) automatically reads `__version__` from `src/onvif_scanner/__init__.py`, bundles `imageio-ffmpeg`, selects the right OS `keyring` backend, and excludes unused Qt WebEngine/PDF modules.
 
+## App icons
+
+The logo is drawn in code (`src/onvif_scanner/branding.py`) so the window icon, sidebar mark and packaged icons always match. The platform icon files are generated from it and committed:
+
+| File | Used by |
+| :--- | :--- |
+| `packaging/icons/onvif-deck.icns` | macOS `.app` bundle (`BUNDLE(icon=...)`) |
+| `packaging/icons/onvif-deck.ico` | Windows `.exe` (16–256 px) |
+| `packaging/icons/onvif-deck.png` | Linux tarball + `onvif-deck.desktop`, runtime asset |
+| `docs/images/logo.png` | README header |
+
+Regenerate them after changing the logo (needs Pillow, which is a dev-only dependency):
+
+```bash
+python -m pip install pillow
+QT_QPA_PLATFORM=offscreen python scripts/build_icons.py
+```
+
 ## Local packaging
 
 ```bash

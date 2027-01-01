@@ -1,11 +1,13 @@
 <div align="center">
 
+<img src="docs/images/logo.png" width="112" alt="ONVIF Deck logo">
+
 # ONVIF Deck
 
 **A lightweight, cross-platform desktop workbench for ONVIF camera discovery, multi-lens stream diagnostics, and self-healing multi-view RTSP preview.**
 
 [![CI](https://github.com/IceBigPig/ONVIF-Deck/actions/workflows/ci.yml/badge.svg)](https://github.com/IceBigPig/ONVIF-Deck/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/IceBigPig/ONVIF-Deck?color=1672e8&label=Release)](https://github.com/IceBigPig/ONVIF-Deck/releases/latest)
+[![Release](https://img.shields.io/github/v/release/IceBigPig/ONVIF-Deck?color=14b8a6&label=Release)](https://github.com/IceBigPig/ONVIF-Deck/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10--3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Qt](https://img.shields.io/badge/UI-PySide6%20%2F%20Qt6-41CD52?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-0f172a)](https://github.com/IceBigPig/ONVIF-Deck/releases)
@@ -49,7 +51,13 @@ Inspecting IP cameras on a local network usually means juggling legacy browser p
 - **Session restore**: Manually added cameras and the last preview-wall layout (tile position + selected stream) are remembered and restored automatically as soon as each camera is back online.
 - **Lockout-safe retries**: RTSP authentication failures are never retried automatically, so a wrong password cannot trip the camera's failed-login account lockout.
 
-### 4. Credential Safety & Engineering Polish
+### 4. PTZ Control Dock
+- **Built into the preview wall**: Click any tile to make it active (teal outline); cameras exposing an ONVIF PTZ service show a joystick button and a `PTZ` badge, and the right-hand dock binds to that tile's camera and profile automatically.
+- **Hold-to-move 8-way pad**: Press and hold a sector to pan/tilt (ONVIF `ContinuousMove`), slide across sectors to change direction, release to stop; the centre button returns to Home. Zoom `+ / −` and focus near/far (Imaging service) work the same way, with a 10-step speed slider.
+- **Presets**: List, go to (double-click), save the current position with a name, and delete presets.
+- **Keyboard & safety**: Arrow keys pan/tilt, `+ / −` zoom, `Home` returns home. Move commands are coalesced on a background thread, a stop is always delivered, and motion stops automatically when the window loses focus, the dock is hidden or the tile changes.
+
+### 5. Credential Safety & Engineering Polish
 - **Unified two-column Credentials workspace**: Left column lists the global default account alongside every camera with live override badges; right column saves, tests, or resets custom overrides back to default in one click.
 - **Auto-retry on credential update**: Saving default or per-camera credentials re-reads devices that failed and reconnects failed or timed-out tiles with the new account.
 - **Orderly concurrent reads**: At most 4 devices are queried in parallel; the rest queue, so large networks no longer spawn dozens of simultaneous connections.
@@ -116,13 +124,17 @@ Severity-highlighted logs with category filters, live search, clipboard copy, an
 | Drag tile header → tile | Swap or move camera assignments between tiles |
 | Double-click preview tile | Focus tile on its current lens main stream / restore grid |
 | Right-click device card | Add to preview, re-read, copy report / IP address, remove from list |
+| Click preview tile | Make it the active tile and bind the PTZ dock to it |
+| `←` `→` `↑` `↓` (hold) | PTZ pan / tilt on the active tile (Live Preview page, no text field focused) |
+| `+` / `−` (hold) | PTZ zoom in / out |
+| `Home` | PTZ return to home position |
 
 ## Protocol, Security & Limitations
 
 - **Credential storage**: macOS Keychain, Windows Credential Manager, or Linux Secret Service / KWallet. Settings store only usernames, labels, and device bindings—never plaintext passwords.
 - **Clipboard notice**: RTSP URIs are redacted in the UI. Copying an RTSP URI intentionally embeds URL-encoded credentials so it can be pasted directly into VLC or `ffplay`. Clear the clipboard afterward and never paste it into issues or chat logs.
 - **Discovery scope**: WS-Discovery relies on UDP multicast `239.255.255.250:3702`. Guest Wi-Fi, AP isolation, VLAN boundaries, or firewalls can block probes—use **Add manually** instead.
-- **Read-only & TLS note**: Only read-only ONVIF operations are called. TLS certificate verification is disabled by default for local cameras using self-signed certificates; do not add untrusted public URLs.
+- **Write operations & TLS note**: Device discovery and stream inspection use read-only ONVIF calls. The only camera-side changes are the PTZ actions you trigger explicitly (moving, saving or deleting presets). TLS certificate verification is disabled by default for local cameras using self-signed certificates; do not add untrusted public URLs.
 
 See [SECURITY.md](SECURITY.md) for reporting and deployment guidance.
 
